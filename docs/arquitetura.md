@@ -1,0 +1,324 @@
+# Arquitetura — TheWorldBusiness
+
+Documento de referência técnica do novo sistema do TheWorldBusiness: backend em **Go**, aplicativo em **Flutter**, motor de conversa com **LLM local via Ollama** e infraestrutura no servidor próprio compartilhado com o Sistema (Django/PostgreSQL).
+
+Atende à demanda **4.1.1-1** do *Planejamento Estratégico — The World Business*: “Definir a arquitetura do novo sistema (API Go + app Flutter) e a estrutura dos repositórios”.
+
+---
+
+## 1. Objetivo e escopo
+
+O TheWorldBusiness é um SaaS em que uma empresa treina o próprio **agente de IA** (sem escrever código), publica-o nos canais oficiais da Meta — **WhatsApp, Messenger e Instagram** — e no **widget do site**, e passa a atender e vender 24 horas por dia.
+
+Escopo do novo sistema:
+
+- **Cadastro e acesso**: conta, empresa (segmento CNAE entre as 1.332 subclasses do IBGE, estado e municípios), autenticação.
+- **Agente**: persona, regras de atendimento (modalidades, dias e horários, duração padrão, antecedência mínima, limites), instruções, manual em PDF e catálogo (serviços e produtos com tipo, preço, duração e link).
+- **Wizard de 9 passos** no app Flutter: Negócio, Agente, Atendimento, Vendas, Catálogo, Instruções, Contato, Teste e Canais/Ativar agente.
+- **Motor de conversa**: saudação com lista de preços, cotação de um ou vários itens pelo catálogo, condução ao agendamento/compra, transferência para atendimento humano com link direto de WhatsApp, histórico de 40 turnos por canal.
+- **Canais**: integração oficial pela Graph API (OAuth), webhook com assinatura de segurança e idempotência; widget do site ativo por padrão.
+- **Assinatura e faturamento**: planos mensal (R$ 199,90/mês) e anual (R$ 149,90/mês, pago pelo ano inteiro), upgrade a qualquer momento sem perda do tempo já pago, cobrança recorrente via **Efí Pay** (PIX/cartão) e **gating de status** — agente sem assinatura ativa não atende.
+- **App Flutter** (Android, iOS e web): cadastro/login, wizard, painel do empresário e experiência do cliente.
+
+Fora de escopo do novo backend (mas considerado nas integrações): o site institucional/home com CMS (o site atual, incluindo a ligação das seções da home no CMS e a correção de links mortos, segue como sistema à parte — demanda 4.1.1-14) e o Sistema (Django), que roda no mesmo servidor.
+
+---
+
+## 2. Restrições e princípios
+
+| Restrição | Implicação na arquitetura |
+|---|---|
+| Servidor próprio, compartilhado com o Sistema (Django/PostgreSQL) | Ubuntu 24.04 LTS, Docker + Docker Compose, Nginx como proxy reverso e Cloudflare; domínio/subdomínio próprio do backend; portas publicadas apenas em `127.0.0.1`. |
+| 30 GB de RAM e um único computador (do fundador) | Poucos serviços, binário Go único por processo, PostgreSQL enxuto; LLM local no Ollama como serviço à parte. |
+| RTX 3060 12 GB “a ser adquirida” — **última demanda** | O motor isola o acesso ao LLM atrás de uma interface (`llm.Client`); enquanto a placa não existir, o motor funciona com o fallback determinístico (catálogo + regras, como no legado) e o Ollama entra depois, sem mudar o restante. |
+| Novo sistema greenfield, sem depender do código legado (Django) | Nada de reaproveitar models/views Django; o legado serve apenas como referência de comportamento e de regras de negócio. |
+| LGPD e regras das lojas (Apple/Google) | Consentimento, política de privacidade/termos, Data Safety/Privacy Labels, identificação clara do bot, compra in-app observada no app. |
+| Equipe de uma pessoa | Monorepo, biblioteca padrão do Go onde for possível, poucas dependências, CI simples e deploy reproduzível. |
+
+---
+
+## 3. Visão geral
+
+```
+                      ┌──────────────────────────────┐
+   Flutter app  ─────▶│  API Go (HTTP/JSON, /v1)     │◀───── Nginx + Cloudflare
+   (Android/iOS/web)  │  cmd/api                     │
+                      └───────┬──────────┬───────────┘
+                              │          │
+                    ┌─────────▼───┐  ┌───▼─────────────┐
+                    │ PostgreSQL  │  │ Ollama (LLM)    │
+                    │ 16          │  │ HTTP local      │
+                    └─────────▲───┘  └───▲─────────────┘
+                              │          │
+                      ┌───────┴──────────┴───────────┐
+   Worker Go  ───────▶│  cmd/worker (jobs)           │
+   (jobs, retentativas)└───────┬──────────┬───────────┘
+                              │          │
+              ┌───────────────▼──┐  ┌────▼─────────────┐
+              │ Meta Graph API   │  │ Efí Pay          │
+              │ WhatsApp/Messenger│ │ PIX/cartão       │
+              │ Instagram        │  │ (webhooks)       │
+              └────────▲─────────┘  └────▲─────────────┘
+                       │ webhooks        │ webhooks
+              ┌────────┴─────────────────┴────────┐
+              │ Canais de entrada da API Go       │
+              │ /webhooks/meta  /webhooks/efipay  │
+              │ widget do site (JS + /v1/widget)  │
+              └───────────────────────────────────┘
+```
+
+O **site institucional** (`www.theworldbusiness.com.br`, CMS atual) permanece independente: continua servindo a home, o funil e o link para as lojas; o backend novo expõe a API e recebe os webhooks. O widget do site é um script JS embutido pelo cliente que conversa com a API pública de widget.
+
+---
+
+## 4. Componentes
+
+### 4.1 Backend Go (`backend/`)
+
+- **`cmd/api`** — servidor HTTP/JSON, rotas `/v1/*` (autenticadas) e endpoints públicos (`/healthz`, `/readyz`, webhooks, widget).
+- **`cmd/worker`** — processos assíncronos e periódicos: envio de mensagens e retentativas, verificação de assinaturas e gating, cobrança recorrente, limpeza de idempotência, geração de cobranças.
+- **`cmd/migrate`** — aplica as migrações SQL versionadas (`backend/migrations/`); será criado junto com a primeira migração.
+
+Decisões de implementação:
+
+| Tema | Decisão |
+|---|---|
+| Roteamento HTTP | `net/http` (ServeMux com padrões de método, Go 1.22+), sem framework pesado; middlewares próprios (recuperação de pânico, log estruturado com `log/slog`, CORS, autenticação). |
+| Banco | PostgreSQL 16, banco e usuário próprios (`theworldbusiness`), isolados do Sistema; pool `pgx/v5`; migrações SQL versionadas (`goose` embutido no binário). |
+| Autenticação | E-mail + senha (argon2id); access token JWT de vida curta + refresh token opaco, rotativo e revogável, armazenado só como hash; papéis `empresario` e `admin`. |
+| Erros/JSON | Respostas JSON com envelope de erro consistente (`{"erro": {"codigo": "...", "mensagem": "..."}}`), status HTTP adequados. |
+| Configuração | Variáveis de ambiente carregadas em `internal/config`; nenhum segredo no repositório (`.env` fora do Git; `.env.example` versionado). |
+| Observabilidade | Logs JSON em `stdout` (slog), request id por requisição, `/healthz` (vivo) e `/readyz` (pronto: banco acessível). |
+
+### 4.2 Motor de conversa e LLM local
+
+- O **motor** (`internal/motor`) orquestra cada mensagem recebida: carrega agente, regras, catálogo, instruções e manual; monta o contexto (persona + regras + itens do catálogo relevantes + últimas mensagens do histórico) e produz a resposta.
+- O **LLM é um provedor plugável** (`internal/llm`): cliente HTTP para a API do **Ollama** (`OLLAMA_URL`, `OLLAMA_MODEL`), com timeout e retentativa curta. Na indisponibilidade do LLM, entra o **fallback determinístico** (cotejo por nome normalizado sem acento, saudação com lista de preços, estados de sessão e escalada para humano) — o mesmo comportamento que o legado já comprovou.
+- Regras do motor que valem independentemente do provedor: cotação de um ou vários itens; saudação com lista de preços; encaminhamento para agendamento; transferência ao humano com link direto de WhatsApp; janela de **40 turnos por canal**; registro de todas as mensagens (entrada e saída) em `mensagens`.
+- O agente só responde se a assinatura estiver ativa (gating verificado antes de atender e em cada ciclo do worker).
+
+### 4.3 Canais Meta e widget do site
+
+- **Meta (WhatsApp, Messenger e Instagram)**: OAuth pela Graph API; troca do code por token de longa duração; descoberta de páginas/contas; inscrição do webhook; verificação de assinatura `X-Hub-Signature-256`; **idempotência** por id de mensagem/evento (`webhook_eventos`). Tokens são armazenados cifrados (chave em variável de ambiente).
+- **Envio de respostas** feito pelo worker (Graph API), com retentativa e registro de status por mensagem.
+- **Widget do site**: script servido pelo backend (`/widget.js`) e API pública por chave do agente; ativo por padrão quando o agente é publicado. O visitante conversa com o agente em um chat embutido no site do cliente.
+
+### 4.4 Assinatura e faturamento
+
+- **Planos**: `mensal` (R$ 199,90/mês) e `anual` (R$ 149,90/mês, pago pelo ano inteiro). Upgrade a qualquer momento, sem perda do tempo já pago.
+- **Gateway**: Efí Pay (PIX e cartão recorrente) no backend; no app, observância das regras de compra in-app das lojas (Apple/Google).
+- **Assinatura por agente**: publicar/expor o agente exige assinatura ativa; o status é verificado pela API antes de publicar e periodicamente pelo worker. Sem assinatura ativa, o agente não atende.
+- **Webhooks do Efí Pay** atualizam `pagamentos` e `assinaturas` de forma idempotente.
+
+### 4.5 App Flutter (`app/`)
+
+- Um único projeto Flutter para **Android, iOS e web**.
+- Organização por funcionalidades (`lib/features/...`): `auth`, `empresa`, `wizard` (9 passos), `agente`, `catalogo`, `teste`, `canais`, `assinatura`, `painel`, `cliente` e `widget` (cliente quando acessa via web).
+- Estado: **Riverpod**; navegação e deep links: **go_router**; HTTP: **dio** ou `http`; push/analytics/crash: **Firebase** (Crashlytics, Analytics, Messaging), com configuração adiada para a fase do app.
+- O app fala apenas com a API Go (`/v1`), nunca com o banco nem com o Ollama diretamente.
+
+### 4.6 Site institucional e CMS
+
+- O site atual (home, CMS, SEO, links) continua como está; a ligação das seções da home no CMS e a correção dos links mortos é a demanda 4.1.1-14 e não altera a arquitetura do backend.
+- O backend novo não serve o site institucional: apenas a API, webhooks e o widget.
+
+---
+
+## 5. Estrutura do repositório
+
+**Estratégia: monorepo.** Um único repositório Git — `theworldbusiness` (sugestão de remoto: `https://github.com/Marcos-P-S-S-A/theworldbusiness`) — com backend, app, deploy e documentação versionados juntos. Vantagens para operação de uma pessoa: uma PR coordena mudança de contrato da API e do app; um único pipeline; uma única numeração de versões. O código-fonte do novo sistema fica em `SISTEMAS/theworldbusiness/Plataforma/theworldbusiness` no disco.
+
+```
+theworldbusiness/
+├── README.md
+├── docs/
+│   └── arquitetura.md            # este documento
+├── backend/                      # API Go (um módulo)
+│   ├── go.mod
+│   ├── .env.example
+│   ├── Dockerfile
+│   ├── .dockerignore
+│   ├── cmd/
+│   │   ├── api/                  # servidor HTTP
+│   │   ├── worker/               # jobs assíncronos
+│   │   └── migrate/              # migrações (entra com a 1ª migração)
+│   ├── internal/
+│   │   ├── config/               # configuração por variáveis de ambiente
+│   │   ├── httpapi/              # roteador, middlewares, handlers
+│   │   ├── auth/                 # cadastro, login, tokens, senhas
+│   │   ├── empresa/              # empresa, segmento CNAE, área
+│   │   ├── agente/               # agente, persona, regras, instruções, manual
+│   │   ├── catalogo/             # itens, busca normalizada, cotação
+│   │   ├── conversa/             # conversas, mensagens, histórico
+│   │   ├── motor/                # orquestração da conversa
+│   │   ├── llm/                  # cliente Ollama
+│   │   ├── canais/               # canais e publicação
+│   │   ├── meta/                 # OAuth/webhook Graph API
+│   │   ├── assinatura/           # planos, assinaturas, gating
+│   │   ├── pagamento/            # Efí Pay e webhooks
+│   │   └── store/                # persistência PostgreSQL (pgx)
+│   └── migrations/               # migrações SQL versionadas
+├── app/                          # app Flutter (Android, iOS, web)
+├── deploy/
+│   ├── docker-compose.yml        # db + api + worker no servidor próprio
+│   └── .env.example
+└── .github/
+    └── workflows/
+        ├── backend.yml           # gofmt, vet, testes e build do backend
+        └── app.yml               # analyze/test/build do Flutter (entra com o app)
+```
+
+Pastas criadas no esqueleto inicial (demanda 4.1.1-1) e preenchidas nas demandas seguintes: `internal/auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor`, `llm`, `canais`, `meta`, `assinatura`, `pagamento`, `store`, `migrations` e `app/`.
+
+---
+
+## 6. Modelo de dados (PostgreSQL 16)
+
+Todas as tabelas de domínio carregam `id` (UUID), `criado_em` e `atualizado_em`; o isolamento por empresa é feito por `empresa_id` em cada consulta.
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `usuarios` | `email` (único), `senha_hash`, `nome`, `papel` | `empresario` / `admin` |
+| `auth_refresh_tokens` | `usuario_id`, `token_hash`, `expira_em`, `revogado_em` | Refresh rotativo |
+| `empresas` | `usuario_id`, `nome`, `segmento_cnae`, `estado`, `municipios` | Segmento entre as 1.332 subclasses CNAE; área por UF e municípios |
+| `agentes` | `empresa_id`, `nome`, `apresentacao`, `instrucoes`, `manual_pdf`, `status` | `status`: `rascunho`, `publicado`, `suspenso` |
+| `agente_regras` | `agente_id`, `modalidades`, `dias_horarios`, `duracao_padrao_min`, `antecedencia_minima_min`, `limites` | Modalidades: agendamentos, gerência de agenda, atendimento no local; horários em JSONB |
+| `catalogo_itens` | `agente_id`, `nome`, `tipo`, `preco_centavos`, `duracao`, `duracao_unidade`, `link`, `ativo` | Tipo: `servico`, `produto_fisico`, `produto_virtual`, `imovel`; nome único por agente |
+| `canais` | `agente_id`, `tipo`, `status`, `identificador_externo`, `credenciais_cifradas` | Tipo: `whatsapp`, `messenger`, `instagram`, `widget` |
+| `conversas` | `agente_id`, `canal_id`, `contato_externo` | Uma conversa por contato e canal |
+| `mensagens` | `conversa_id`, `direcao`, `conteudo`, `status_envio` | Histórico lido em janela de 40 turnos |
+| `planos` | `codigo` (`mensal`/`anual`), `preco_centavos`, `periodicidade` | Valores em centavos |
+| `assinaturas` | `agente_id`, `plano`, `status`, `inicio_em`, `fim_em`, `gateway_id` | `status`: `pendente`, `ativa`, `expirada`, `cancelada` |
+| `pagamentos` | `assinatura_id`, `gateway`, `gateway_id`, `tipo`, `valor_centavos`, `status`, `pago_em`, `payload` | Espelho idempotente do gateway |
+| `webhook_eventos` | `origem`, `chave`, `payload`, `processado_em` | Idempotência (`origem`, `chave` únicos) |
+
+Regras de integridade relevantes: um item de catálogo pertence a um agente; um canal externo (ex.: página do Facebook, número do WhatsApp) não pode estar conectado a mais de um agente; a assinatura ativa é condição para `agentes.status = publicado`.
+
+---
+
+## 7. Superfície da API (v1)
+
+Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8.
+
+**Públicos**
+- `GET /healthz`, `GET /readyz`
+- `GET /webhooks/meta` (verificação) e `POST /webhooks/meta` (eventos)
+- `POST /webhooks/efipay` (notificações de pagamento)
+- `GET /widget.js` e `POST /v1/widget/{chave}/mensagens` (widget do site)
+
+**Autenticação**
+- `POST /v1/auth/registro`, `POST /v1/auth/login`, `POST /v1/auth/refresh`, `POST /v1/auth/logout`
+- `GET /v1/me`
+
+**Empresa e agentes**
+- `GET /v1/empresa`, `PUT /v1/empresa`
+- `GET/POST /v1/agentes`; `GET/PUT/DELETE /v1/agentes/{id}`
+- `POST /v1/agentes/{id}/teste` — chat simulado do wizard (teste do agente)
+- `POST /v1/agentes/{id}/publicar`, `POST /v1/agentes/{id}/despublicar`
+
+**Catálogo**
+- `GET/POST /v1/agentes/{id}/catalogo`; `PUT/DELETE /v1/catalogo/{itemId}`
+
+**Canais**
+- `GET /v1/agentes/{id}/canais`; `POST /v1/agentes/{id}/canais/meta` (inicia OAuth); `DELETE /v1/canais/{canalId}`
+- `GET /v1/canais/meta/callback` (retorno do OAuth)
+
+**Assinatura**
+- `GET /v1/planos`; `GET /v1/agentes/{id}/assinatura`; `POST /v1/agentes/{id}/assinatura` (cria cobrança); `POST /v1/assinaturas/{id}/cancelar`
+
+**Administração (interno)**
+- `GET /v1/admin/...` — métricas e suporte (evolução posterior)
+
+---
+
+## 8. Fluxos principais
+
+**A. Treinar, assinar e publicar o agente**
+1. Cadastro/login no app → cadastro da empresa (segmento CNAE, estado, municípios).
+2. Wizard de 9 passos: Negócio → Agente (persona) → Atendimento (modalidades, dias/horários, duração, antecedência, limites) → Vendas → Catálogo (0–10 itens por agente, preço, duração, link) → Instruções (+ manual em PDF) → Contato → Teste (chat embutido) → Canais/Ativar.
+3. Escolha do plano (mensal/anual) → cobrança Efí Pay (ou compra in-app no app) → webhook confirma → `assinatura.status = ativa`.
+4. `POST /publicar`: a API revalida os dados obrigatórios e o gating de assinatura; o agente passa a responder nos canais conectados e no widget.
+
+**B. Mensagem recebida → resposta**
+1. Webhook da Meta (ou chamada do widget) chega à API.
+2. Valida assinatura/origem; registra em `webhook_eventos` (idempotência por id do evento/mensagem — repetição é ignorada).
+3. Resolve canal → agente → verifica assinatura ativa (gating).
+4. Carrega histórico recente (até 40 turnos) e monta o contexto: persona, regras, catálogo relevante, instruções e manual.
+5. Motor chama o LLM local via Ollama (ou o fallback determinístico em falha/ausência).
+6. Persiste a mensagem de saída e envia pela Graph API (worker) ou devolve ao widget.
+
+**C. Cobrança recorrente e gating**
+- O worker verifica vencimentos, gera a próxima cobrança (Efí Pay) e processa retentativas com idempotência.
+- Falha de pagamento → assinatura `expirada` → gating suspende o atendimento e o status do agente até regularização.
+- Upgrade de plano: novo ciclo calculado sem perda do tempo já pago.
+
+---
+
+## 9. Ambientes, deploy e operação
+
+| Ambiente | Como roda |
+|---|---|
+| Desenvolvimento local | PostgreSQL via `deploy/docker-compose.yml` (serviço `db`) ou Docker local; `go run ./cmd/api` e `go run ./cmd/worker`; app: `flutter run`. |
+| Produção | Servidor próprio (Ubuntu 24.04 LTS, Docker + Compose) compartilhado com o Sistema; imagem do backend publicada no GHCR (`ghcr.io/marcos-p-s-s-a/theworldbusiness-backend`); `api` em `127.0.0.1:8081` atrás do Nginx; Cloudflare na frente; `worker` sem porta; `db` PostgreSQL 16 com volume próprio e `pg_dump` diário. |
+
+- **Domínio sugerido**: `api.theworldbusiness.com.br` (a confirmar) — o site institucional permanece em `www.theworldbusiness.com.br`.
+- **Ollama**: quando a RTX 3060 12 GB for instalada (última demanda), o Ollama roda no host e é acessado pelo container via `OLLAMA_URL=http://host.docker.internal:11434` (com `host-gateway` no Compose).
+- **Backups e monitoramento**: `pg_dump` diário com retenção externa; logs JSON no `stdout` coletados pelo Docker; `/healthz` e `/readyz` para monitoramento.
+
+| Variável | Uso | Onde |
+|---|---|---|
+| `APP_ENV` | `development` / `production` | api, worker |
+| `HTTP_ADDR` | endereço de escuta da API (padrão `:8080`) | api |
+| `DATABASE_URL` | conexão PostgreSQL (definida no Compose) | api, worker |
+| `DB_NAME`, `DB_USER`, `DB_PASSWORD` | credenciais do banco no Compose | deploy |
+| `OLLAMA_URL`, `OLLAMA_MODEL` | LLM local | api, worker |
+| `JWT_SECRET`, `TOKEN_ENCRYPTION_KEY` | assinatura dos tokens e cifra das credenciais dos canais | api, worker |
+| `META_APP_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN` | integração Meta | api, worker |
+| `EFIPAY_*` | credenciais e webhook do Efí Pay | api, worker |
+| `FRONTEND_URL` | CORS e links do app web | api |
+
+---
+
+## 10. Segurança e privacidade (LGPD)
+
+- HTTPS obrigatório (Nginx + Cloudflare); cabeçalhos de segurança; CORS restrito às origens do app e do widget.
+- Senhas com argon2id; tokens de acesso curtos; refresh rotativo revogável; rate limit em login e webhooks.
+- Segredos somente em variáveis de ambiente; tokens de canais cifrados em repouso; logs sem conteúdo sensível de conversas.
+- Webhooks validados por assinatura (`X-Hub-Signature-256` na Meta; validação do Efí Pay) e protegidos por idempotência.
+- LGPD: consentimento de cookies no site e de rastreamento no app antes de pixels/SDKs; política de privacidade e termos de uso; identificação clara de que o atendimento é automatizado (bot) nos canais Meta e base legal do atendimento; minimização e retenção definida para conversas; Data Safety (Google Play) e Privacy Labels (App Store).
+
+---
+
+## 11. CI/CD
+
+- **`backend.yml`** (GitHub Actions): em push/PR que toquem `backend/**` — `gofmt`, `go vet`, `go test ./...` e `go build ./...` com a versão do `go.mod`.
+- **`app.yml`** (entra com o app Flutter): `flutter analyze`, `flutter test` e build web/Android; builds de loja (TestFlight e faixa interna do Google Play) nas demandas de publicação.
+- **Imagem e deploy**: build multi-stage do `backend/Dockerfile`; publicação no GHCR e `docker compose pull && up -d` no servidor (evolução natural da demanda 4.1.1-2).
+
+---
+
+## 12. Rastreabilidade com as demandas (4.1.1 Plataforma)
+
+| Demanda | Entrega nesta arquitetura |
+|---|---|
+| 1. Arquitetura e estrutura dos repositórios | Este documento; monorepo `theworldbusiness` com `backend/`, `app/`, `deploy/`, `docs/`; esqueleto do backend Go compilando. |
+| 2. CI/CD | `backend/Dockerfile`, `deploy/docker-compose.yml`, `.github/workflows/backend.yml`. |
+| 3. API Go | `internal/auth`, `empresa`, `agente`, `catalogo`, `conversa` e rotas `/v1`. |
+| 4. Motor com LLM local via Ollama | `internal/motor` + `internal/llm` (Ollama) + fallback determinístico. |
+| 5. Integrações Meta em Go | `internal/meta` + `internal/canais` (OAuth, webhook, idempotência). |
+| 6. Assinatura recorrente e gating | `internal/assinatura` + `internal/pagamento` (Efí Pay) e verificação de status. |
+| 7–12. App Flutter, push/deep links, analytics, builds de teste e submissão às lojas | `app/` (Flutter) e `app.yml`. |
+| 13. Base de produção | Scripts de carga inicial (empresas, serviços, divisões, estabelecimentos). |
+| 14. Home no CMS e links mortos | Fora do backend (site institucional). |
+
+As demandas operacionais (testes, agentes offline, vídeos com dados fictícios, credenciamento de 15 empresas locais) e a compra da RTX 3060 12 GB + Ollama (**última**) seguem a ordem da seção *Demandas* do planejamento.
+
+---
+
+## 13. Pontos em aberto (para confirmar)
+
+1. Host definitivo da API (`api.theworldbusiness.com.br`) e do app web.
+2. Nome do repositório remoto no GitHub (`Marcos-P-S-S-A/theworldbusiness`) e visibilidade (público/privado).
+3. Modelo do Ollama a usar quando a RTX 3060 for instalada (definido na última demanda).
+4. Provedor de e-mail transacional (o Sistema já usa Zoho) para verificação de conta e recuperação de senha.
+5. Estratégia de compra in-app do app (compras nativas das lojas x gateway no web) — definida na fase do app.

@@ -1,0 +1,56 @@
+# TheWorldBusiness — deploy no servidor próprio (compartilhado com o Sistema).
+# Uso no servidor: docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
+# A imagem do backend é publicada no GHCR pelo pipeline do repositório.
+name: theworldbusiness
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-theworldbusiness}
+      POSTGRES_USER: ${DB_USER:-theworldbusiness}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD em deploy/.env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-theworldbusiness} -d ${DB_NAME:-theworldbusiness}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: ghcr.io/marcos-p-s-s-a/theworldbusiness-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: ["/usr/local/bin/api"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${DB_USER:-theworldbusiness}:${DB_PASSWORD}@db:5432/${DB_NAME:-theworldbusiness}?sslmode=disable
+      HTTP_ADDR: ":8080"
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    image: ghcr.io/marcos-p-s-s-a/theworldbusiness-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: ["/usr/local/bin/worker"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${DB_USER:-theworldbusiness}:${DB_PASSWORD}@db:5432/${DB_NAME:-theworldbusiness}?sslmode=disable
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

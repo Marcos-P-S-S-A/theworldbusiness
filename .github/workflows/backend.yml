@@ -3,30 +3,56 @@ name: Backend
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "backend/**"
+      - "deploy/**"
       - ".github/workflows/backend.yml"
   pull_request:
     paths:
       - "backend/**"
+      - "deploy/**"
       - ".github/workflows/backend.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/marcos-p-s-s-a/theworldbusiness-backend
+
 jobs:
   test:
-    name: Formatação, vet, testes e build (Go)
+    name: Formatação, vet, testes (com PostgreSQL) e build (Go)
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: theworldbusiness_test
+          POSTGRES_USER: theworldbusiness
+          POSTGRES_PASSWORD: theworldbusiness
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U theworldbusiness -d theworldbusiness_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - name: Formatação (gofmt)
         run: |
@@ -40,8 +66,112 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Testes
-        run: go test ./...
+      - name: Testes (unitários + integração com PostgreSQL)
+        env:
+          TEST_DATABASE_URL: postgres://theworldbusiness:theworldbusiness@localhost:5432/theworldbusiness_test?sslmode=disable
+        run: go test ./... -count=1
 
       - name: Build
         run: go build ./...
+
+  imagem:
+    name: Imagem Docker (build; publica no GHCR em main/tags)
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login no GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Metadados da imagem
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build e push
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy no servidor próprio (produção)
+    needs: imagem
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verificar segredos de deploy
+        id: verificar
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_PATH" ]; then
+            echo "::notice title=Deploy ignorado::Defina os segredos DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY e DEPLOY_PATH no repositório para ativar o deploy automático (veja deploy/README.md)."
+            echo "pronto=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "pronto=true" >> "$GITHUB_OUTPUT"
+
+      - name: Configurar acesso SSH
+        if: steps.verificar.outputs.pronto == 'true'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          porta="${DEPLOY_PORT:-22}"
+          ssh-keyscan -p "$porta" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      - name: Atualizar containers no servidor
+        if: steps.verificar.outputs.pronto == 'true'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          porta="${DEPLOY_PORT:-22}"
+          imagem="sha-${GITHUB_SHA::7}"
+          ssh -i ~/.ssh/deploy_key -p "$porta" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s" -- "$DEPLOY_PATH" "$imagem" <<'REMOTO'
+          set -euo pipefail
+          DEPLOY_PATH="$1"
+          IMAGE_TAG="$2"
+          cd "$DEPLOY_PATH"
+          git fetch --prune origin main
+          git reset --hard origin/main
+          export IMAGE_TAG
+          compose="docker compose -f deploy/docker-compose.yml --env-file deploy/.env"
+          $compose pull migrate api worker
+          $compose up -d --remove-orphans
+          docker image prune -af --filter "until=168h" >/dev/null
+          $compose ps
+          REMOTO

@@ -9,7 +9,7 @@ A arquitetura completa está em [`docs/arquitetura.md`](docs/arquitetura.md).
 ```
 backend/    API Go (cmd/api, cmd/worker, cmd/migrate) + pacotes internos + migrações SQL + Dockerfile
 app/        App Flutter (Android, iOS, web)
-deploy/     docker-compose.yml e .env.example do servidor próprio
+deploy/     docker-compose.yml, .env.example e README (deploy/rollback) do servidor próprio
 docs/       Documentação técnica (arquitetura.md)
 .github/    Pipeline de CI (backend.yml; app.yml entra com o app)
 ```
@@ -89,6 +89,18 @@ Envelope de erro: `{"erro":{"codigo":"...","mensagem":"...","campos":{...}?}}`. 
 
 Entram nas próximas demandas: webhooks/canais Meta e widget (4.1.1-5), cobrança Efí Pay e rotas de contratação/cancelamento (4.1.1-6) e o LLM via Ollama no motor (4.1.1-4).
 
+## CI/CD
+
+Pipelines em `.github/workflows`:
+
+- **`backend.yml`** (push/PR em `backend/**` ou `deploy/**`, manual em *Actions → Backend → Run workflow*):
+  1. `test` — sobe um `postgres:16` de serviço, roda `gofmt`, `go vet`, `go test ./... -count=1` (inclui o teste de integração com PostgreSQL) e `go build ./...`.
+  2. `imagem` — constrói o `backend/Dockerfile` (binários `api`, `worker` e `migrate`); em `main` e tags `v*` publica `ghcr.io/marcos-p-s-s-a/theworldbusiness-backend` com `sha-<7>`, `latest` e semver. Em PR só valida o build.
+  3. `deploy` — em push na `main`, após a imagem: SSH no servidor (`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`, `DEPLOY_PORT`), `git reset --hard origin/main`, `docker compose pull` + `up -d` com `IMAGE_TAG=sha-<7>` (o `migrate` conclui antes de `api`/`worker`). Sem os segredos, o job apenas avisa e não falha.
+- **`app.yml`** (push/PR em `app/**` ou manual): Java 17 + Flutter estável, `flutter analyze`, `flutter test`, `flutter build web --release` e `flutter build apk --debug`; o build web e o APK ficam como artefato `app-builds` por 14 dias.
+
+Passo a passo do servidor, segredos, verificação e rollback: [`deploy/README.md`](deploy/README.md).
+
 ## Deploy (servidor próprio compartilhado com o Sistema)
 
 O `deploy/docker-compose.yml` sobe `db` (PostgreSQL 16, `127.0.0.1:5433`), `migrate` (aplica as migrações e encerra), `api` (porta `127.0.0.1:8081`, atrás do Nginx) e `worker`, usando a imagem `ghcr.io/marcos-p-s-s-a/theworldbusiness-backend` (binários `api`, `worker` e `migrate` no mesmo Dockerfile). `api` e `worker` só sobem depois que `migrate` conclui com sucesso.
@@ -102,7 +114,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
 As demandas seguem o *Planejamento Estratégico — The World Business* (seção 4.1 e checklist final *Demandas*):
 
 - [x] 4.1.1-1 — Arquitetura do novo sistema e estrutura do repositório
-- [ ] 4.1.1-2 — CI/CD (workflows `backend.yml` e `app.yml` criados; publicação da imagem no GHCR e deploy a completar)
+- [x] 4.1.1-2 — CI/CD (testes + integração PostgreSQL, imagem no GHCR, deploy SSH/Compose e builds web/APK; falta apenas cadastrar os segredos do servidor quando o host for definido)
 - [x] 4.1.1-3 — API Go (auth, empresa, agentes, regras do wizard, catálogo, manual PDF, chat de teste determinístico, planos/assinatura com gating, migrações e testes)
 - [ ] 4.1.1-4 — Motor de conversa com LLM local via Ollama
 - [ ] 4.1.1-5 — Integrações Meta em Go

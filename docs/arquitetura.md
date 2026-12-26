@@ -161,11 +161,12 @@ theworldbusiness/
 ├── app/                          # app Flutter (Android, iOS, web)
 ├── deploy/
 │   ├── docker-compose.yml        # db + migrate + api + worker no servidor próprio
+│   ├── README.md                 # deploy, segredos no GitHub e rollback
 │   └── .env.example
 └── .github/
     └── workflows/
-        ├── backend.yml           # gofmt, vet, testes e build do backend
-        └── app.yml               # analyze/test/build do Flutter (entra com o app)
+        ├── backend.yml           # testes (PostgreSQL), imagem GHCR e deploy SSH (Go)
+        └── app.yml               # analyze, testes e builds web/APK (Flutter)
 ```
 
 Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor`, `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Entram nas demandas seguintes: `internal/llm` (4.1.1-4), `internal/meta` e `internal/canais` (4.1.1-5), `internal/pagamento` (4.1.1-6) e os recursos do app Flutter (4.1.1-7 a 12).
@@ -297,9 +298,11 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 
 ## 11. CI/CD
 
-- **`backend.yml`** (GitHub Actions): em push/PR que toquem `backend/**` — `gofmt`, `go vet`, `go test ./...` e `go build ./...` com a versão do `go.mod` (o teste de integração com PostgreSQL é pulado quando `TEST_DATABASE_URL` não está definida).
-- **`app.yml`** (entra com o app Flutter): `flutter analyze`, `flutter test` e build web/Android; builds de loja (TestFlight e faixa interna do Google Play) nas demandas de publicação.
-- **Imagem e deploy**: build multi-stage do `backend/Dockerfile` (binários `api`, `worker` e `migrate`); publicação no GHCR e `docker compose pull && up -d` no servidor, com `migrate` antes de `api`/`worker` (evolução natural da demanda 4.1.1-2).
+- **`backend.yml`** (GitHub Actions): em push/PR que toquem `backend/**`, `deploy/**` ou o próprio workflow (e manualmente via `workflow_dispatch`):
+  - `test` — serviço `postgres:16` efêmero (`theworldbusiness_test`), `gofmt`, `go vet`, `go test ./... -count=1` (unitários + `TestAPIComPostgres` com `TEST_DATABASE_URL`) e `go build ./...` na versão do `go.mod`.
+  - `imagem` — build multi-stage do `backend/Dockerfile` (binários `api`, `worker` e `migrate`) com cache do Buildx; em `main` e tags `v*` publica no GHCR `ghcr.io/marcos-p-s-s-a/theworldbusiness-backend` com tags `sha-<7>`, `latest` (branch padrão) e semver (`X.Y.Z`, `X.Y`). Em PR só valida o build (sem push).
+  - `deploy` — só em push na `main`, após `imagem`: entra por SSH no servidor (`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`, `DEPLOY_PORT`), atualiza o clone (`git fetch/reset`), roda `docker compose pull` + `up -d` com `IMAGE_TAG=sha-<7>` (o `migrate` conclui antes de `api`/`worker`) e remove imagens antigas. Sem os segredos configurados, apenas registra um aviso e não falha. Instruções em `deploy/README.md`.
+- **`app.yml`** (GitHub Actions): em push/PR que toquem `app/**` — Java 17 + Flutter estável, `flutter pub get`, `flutter analyze`, `flutter test`, `flutter build web --release` e `flutter build apk --debug`, com artefatos `app-builds` (web + APK) por 14 dias. Builds assinados de loja (TestFlight e faixa interna do Google Play) entram nas demandas 4.1.1-11/12.
 
 ---
 
@@ -308,7 +311,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | Demanda | Entrega nesta arquitetura |
 |---|---|
 | 1. Arquitetura e estrutura dos repositórios | Este documento; monorepo `theworldbusiness` com `backend/`, `app/`, `deploy/`, `docs/`; esqueleto do backend Go compilando. |
-| 2. CI/CD | `backend/Dockerfile`, `deploy/docker-compose.yml`, `.github/workflows/backend.yml`. |
+| 2. CI/CD | `backend.yml` (testes com PostgreSQL de serviço, imagem GHCR, deploy SSH/Compose), `app.yml` (analyze, testes, builds web + APK), `backend/Dockerfile`, `deploy/docker-compose.yml` e `deploy/README.md`. |
 | 3. API Go | **Implementado (4.1.1-3)**: `internal/auth` (argon2id, JWT HS256, refresh rotativo), `empresa`, `agente` (regras do wizard, manual PDF), `catalogo` (nome normalizado, limite de 10), `conversa` (janela de 40 turnos), `assinatura` (planos + consulta + gating), `motor` (determinístico), `store` (pgx/v5), migrações embutidas (`0001_init`, `0002_seed_planos`), `cmd/migrate`, rotas `/v1` e testes unitários + integração com PostgreSQL. |
 | 4. Motor com LLM local via Ollama | `internal/motor` (interface `Respondedor` + `Deterministico` como fallback) já implementado; `internal/llm` (cliente Ollama) entra na 4.1.1-4. |
 | 5. Integrações Meta em Go | `internal/meta` + `internal/canais` (OAuth, webhook, idempotência). |

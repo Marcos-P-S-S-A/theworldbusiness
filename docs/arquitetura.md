@@ -77,25 +77,26 @@ O **site institucional** (`www.theworldbusiness.com.br`, CMS atual) permanece in
 
 - **`cmd/api`** — servidor HTTP/JSON, rotas `/v1/*` (autenticadas) e endpoints públicos (`/healthz`, `/readyz`, webhooks, widget).
 - **`cmd/worker`** — processos assíncronos e periódicos: envio de mensagens e retentativas, verificação de assinaturas e gating, cobrança recorrente, limpeza de idempotência, geração de cobranças.
-- **`cmd/migrate`** — aplica as migrações SQL versionadas (`backend/migrations/`); será criado junto com a primeira migração.
+- **`cmd/migrate`** — aplica as migrações SQL versionadas de `backend/migrations/` (embutidas no binário com `//go:embed`) e encerra; roda antes de `api`/`worker` no deploy (`depends_on: service_completed_successfully`).
 
 Decisões de implementação:
 
 | Tema | Decisão |
 |---|---|
-| Roteamento HTTP | `net/http` (ServeMux com padrões de método, Go 1.22+), sem framework pesado; middlewares próprios (recuperação de pânico, log estruturado com `log/slog`, CORS, autenticação). |
-| Banco | PostgreSQL 16, banco e usuário próprios (`theworldbusiness`), isolados do Sistema; pool `pgx/v5`; migrações SQL versionadas (`goose` embutido no binário). |
-| Autenticação | E-mail + senha (argon2id); access token JWT de vida curta + refresh token opaco, rotativo e revogável, armazenado só como hash; papéis `empresario` e `admin`. |
-| Erros/JSON | Respostas JSON com envelope de erro consistente (`{"erro": {"codigo": "...", "mensagem": "..."}}`), status HTTP adequados. |
-| Configuração | Variáveis de ambiente carregadas em `internal/config`; nenhum segredo no repositório (`.env` fora do Git; `.env.example` versionado). |
-| Observabilidade | Logs JSON em `stdout` (slog), request id por requisição, `/healthz` (vivo) e `/readyz` (pronto: banco acessível). |
+| Roteamento HTTP | `net/http` (ServeMux com padrões de método, Go 1.22+), sem framework pesado; middlewares próprios (recuperação de pânico, `X-Request-ID`, cabeçalhos de segurança, log estruturado com `log/slog`, CORS restrito a `FRONTEND_URL`, autenticação Bearer). |
+| Banco | PostgreSQL 16, banco e usuário próprios (`theworldbusiness`), isolados do Sistema; pool `pgx/v5`; migrações SQL versionadas embutidas (`//go:embed`) com runner próprio em `internal/database` (advisory lock, transação por arquivo, registro em `schema_migrations`). Em desenvolvimento o container publica `127.0.0.1:5433` no host para não conflitar com o PostgreSQL do Sistema (5432). |
+| Autenticação | E-mail + senha (argon2id em formato PHC); access token JWT HS256 (implementado com a biblioteca padrão) de 15 minutos; refresh token opaco de 30 dias, rotativo e revogável, armazenado só como hash SHA-256; papéis `empresario` e `admin`. |
+| Erros/JSON | Respostas JSON com envelope de erro consistente (`{"erro": {"codigo": "...", "mensagem": "...", "campos": {...}?}}`), status HTTP adequados (`validacao` 422 com erros por campo, `credenciais_invalidas`/`refresh_invalido`/`token_invalido`/`token_ausente` 401, `assinatura_inativa` 402, `agente_nao_encontrado` 404, `email_em_uso`/`limite_catalogo`/`nome_duplicado`/`empresa_nao_cadastrada` 409). |
+| Configuração | Variáveis de ambiente carregadas em `internal/config`; nenhum segredo no repositório (`.env` fora do Git; `.env.example` versionado). `JWT_SECRET` é obrigatório em produção; em desenvolvimento, ausente, a API usa um segredo aleatório efêmero e avisa no log. |
+| Observabilidade | Logs JSON em `stdout` (slog), request id por requisição, `/healthz` (vivo) e `/readyz` (pronto: ping no pool PostgreSQL feito a cada chamada). |
 
 ### 4.2 Motor de conversa e LLM local
 
-- O **motor** (`internal/motor`) orquestra cada mensagem recebida: carrega agente, regras, catálogo, instruções e manual; monta o contexto (persona + regras + itens do catálogo relevantes + últimas mensagens do histórico) e produz a resposta.
-- O **LLM é um provedor plugável** (`internal/llm`): cliente HTTP para a API do **Ollama** (`OLLAMA_URL`, `OLLAMA_MODEL`), com timeout e retentativa curta. Na indisponibilidade do LLM, entra o **fallback determinístico** (cotejo por nome normalizado sem acento, saudação com lista de preços, estados de sessão e escalada para humano) — o mesmo comportamento que o legado já comprovou.
-- Regras do motor que valem independentemente do provedor: cotação de um ou vários itens; saudação com lista de preços; encaminhamento para agendamento; transferência ao humano com link direto de WhatsApp; janela de **40 turnos por canal**; registro de todas as mensagens (entrada e saída) em `mensagens`.
-- O agente só responde se a assinatura estiver ativa (gating verificado antes de atender e em cada ciclo do worker).
+- O **motor** (`internal/motor`) orquestra cada mensagem recebida: carrega agente, regras e catálogo (e, quando houver canais, instruções, manual e histórico); monta o contexto e produz a resposta através da interface `Respondedor`.
+- **Estado atual (demanda 4.1.1-3)**: o respondedor é o **determinístico** (`Deterministico`), que já entrega saudação com apresentação e lista de preços, orçamento de um ou vários itens do catálogo (nome normalizado sem acento, duração, link e total), gatilhos de preço/tabela e transferência para atendimento humano com link direto `https://wa.me/<dígitos>`. O histórico de conversa é modelado em `internal/conversa` (janela de 40 turnos).
+- **LLM local (4.1.1-4)**: o cliente HTTP do **Ollama** (`internal/llm`, `OLLAMA_URL`, `OLLAMA_MODEL`) entra como outro `Respondedor`/provedor plugável, com timeout e retentativa curta; na indisponibilidade do LLM o `Deterministico` continua sendo o fallback.
+- Regras do motor que valem independentemente do provedor: cotação de um ou vários itens; saudação com lista de preços; encaminhamento para agendamento/compra; transferência ao humano com link direto de WhatsApp; janela de **40 turnos por canal**; registro de todas as mensagens (entrada e saída) em `mensagens`.
+- O agente só responde se a assinatura estiver ativa (gating verificado antes de publicar e em cada ciclo do worker).
 
 ### 4.3 Canais Meta e widget do site
 
@@ -141,26 +142,25 @@ theworldbusiness/
 │   ├── cmd/
 │   │   ├── api/                  # servidor HTTP
 │   │   ├── worker/               # jobs assíncronos
-│   │   └── migrate/              # migrações (entra com a 1ª migração)
+│   │   └── migrate/              # aplica as migrações e encerra
 │   ├── internal/
 │   │   ├── config/               # configuração por variáveis de ambiente
+│   │   ├── database/             # runner de migrações (schema_migrations)
 │   │   ├── httpapi/              # roteador, middlewares, handlers
+│   │   ├── apperr/               # erros de aplicação (status, código, campos)
+│   │   ├── uid/                  # UUID v4
 │   │   ├── auth/                 # cadastro, login, tokens, senhas
 │   │   ├── empresa/              # empresa, segmento CNAE, área
-│   │   ├── agente/               # agente, persona, regras, instruções, manual
-│   │   ├── catalogo/             # itens, busca normalizada, cotação
-│   │   ├── conversa/             # conversas, mensagens, histórico
-│   │   ├── motor/                # orquestração da conversa
-│   │   ├── llm/                  # cliente Ollama
-│   │   ├── canais/               # canais e publicação
-│   │   ├── meta/                 # OAuth/webhook Graph API
+│   │   ├── agente/               # agente, persona, regras, manual PDF
+│   │   ├── catalogo/             # itens, nome normalizado, limite de 10
+│   │   ├── conversa/             # conversas, mensagens, histórico (40 turnos)
+│   │   ├── motor/                # orquestração e respondedor determinístico
 │   │   ├── assinatura/           # planos, assinaturas, gating
-│   │   ├── pagamento/            # Efí Pay e webhooks
-│   │   └── store/                # persistência PostgreSQL (pgx)
-│   └── migrations/               # migrações SQL versionadas
+│   │   └── store/                # persistência PostgreSQL (pgx/v5)
+│   └── migrations/               # migrações SQL versionadas (//go:embed)
 ├── app/                          # app Flutter (Android, iOS, web)
 ├── deploy/
-│   ├── docker-compose.yml        # db + api + worker no servidor próprio
+│   ├── docker-compose.yml        # db + migrate + api + worker no servidor próprio
 │   └── .env.example
 └── .github/
     └── workflows/
@@ -168,63 +168,68 @@ theworldbusiness/
         └── app.yml               # analyze/test/build do Flutter (entra com o app)
 ```
 
-Pastas criadas no esqueleto inicial (demanda 4.1.1-1) e preenchidas nas demandas seguintes: `internal/auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor`, `llm`, `canais`, `meta`, `assinatura`, `pagamento`, `store`, `migrations` e `app/`.
+Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor`, `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Entram nas demandas seguintes: `internal/llm` (4.1.1-4), `internal/meta` e `internal/canais` (4.1.1-5), `internal/pagamento` (4.1.1-6) e os recursos do app Flutter (4.1.1-7 a 12).
 
 ---
 
 ## 6. Modelo de dados (PostgreSQL 16)
 
-Todas as tabelas de domínio carregam `id` (UUID), `criado_em` e `atualizado_em`; o isolamento por empresa é feito por `empresa_id` em cada consulta.
+Todas as tabelas de domínio carregam `id` (UUID) e `criado_em`/`atualizado_em` (quando aplicável); o isolamento por empresa é feito por `empresa_id` em cada consulta. O schema real está em `backend/migrations/0001_init.sql` (+ `0002_seed_planos.sql`), fiel aos passos do wizard de atendimento.
 
 | Tabela | Campos principais | Observações |
 |---|---|---|
-| `usuarios` | `email` (único), `senha_hash`, `nome`, `papel` | `empresario` / `admin` |
-| `auth_refresh_tokens` | `usuario_id`, `token_hash`, `expira_em`, `revogado_em` | Refresh rotativo |
-| `empresas` | `usuario_id`, `nome`, `segmento_cnae`, `estado`, `municipios` | Segmento entre as 1.332 subclasses CNAE; área por UF e municípios |
-| `agentes` | `empresa_id`, `nome`, `apresentacao`, `instrucoes`, `manual_pdf`, `status` | `status`: `rascunho`, `publicado`, `suspenso` |
-| `agente_regras` | `agente_id`, `modalidades`, `dias_horarios`, `duracao_padrao_min`, `antecedencia_minima_min`, `limites` | Modalidades: agendamentos, gerência de agenda, atendimento no local; horários em JSONB |
-| `catalogo_itens` | `agente_id`, `nome`, `tipo`, `preco_centavos`, `duracao`, `duracao_unidade`, `link`, `ativo` | Tipo: `servico`, `produto_fisico`, `produto_virtual`, `imovel`; nome único por agente |
-| `canais` | `agente_id`, `tipo`, `status`, `identificador_externo`, `credenciais_cifradas` | Tipo: `whatsapp`, `messenger`, `instagram`, `widget` |
-| `conversas` | `agente_id`, `canal_id`, `contato_externo` | Uma conversa por contato e canal |
-| `mensagens` | `conversa_id`, `direcao`, `conteudo`, `status_envio` | Histórico lido em janela de 40 turnos |
-| `planos` | `codigo` (`mensal`/`anual`), `preco_centavos`, `periodicidade` | Valores em centavos |
-| `assinaturas` | `agente_id`, `plano`, `status`, `inicio_em`, `fim_em`, `gateway_id` | `status`: `pendente`, `ativa`, `expirada`, `cancelada` |
-| `pagamentos` | `assinatura_id`, `gateway`, `gateway_id`, `tipo`, `valor_centavos`, `status`, `pago_em`, `payload` | Espelho idempotente do gateway |
+| `usuarios` | `email` (único), `senha_hash`, `nome`, `papel` | `papel`: `empresario` / `admin`; `senha_hash` em argon2id (PHC) |
+| `auth_refresh_tokens` | `usuario_id`, `token_hash`, `expira_em`, `revogado_em` | Refresh opaco de 30 dias, guardado só como SHA-256, rotativo |
+| `empresas` | `usuario_id` (único), `nome`, `segmento_cnae`, `estado`, `municipios` | Uma por usuário; CNAE com 7 dígitos ou `dddd-d/dd`; UF válida; municípios exigem estado |
+| `agentes` | `empresa_id`, `nome`, `apresentacao`, `nome_responsavel`, `whatsapp_responsavel`, `whatsapp_transferencia`, `manual_pdf`, `manual_pdf_nome`, `status` | Passos 2, 7 e manual do passo 6; `status`: `rascunho`, `publicado`, `suspenso`; PDF até 10 MB (magic `%PDF-`). Ao criar, o agente ganha um canal `widget` `conectado` |
+| `agente_regras` | `agente_id` (único), `realiza_agendamentos`, `modalidades`, `gerencia_agenda`, `dias_funcionamento`, `horarios_por_dia`, `vende_produtos`, `tipos_produto`, `regras_limite` | Passos 3, 4 e 6. `modalidades`: `local_atendimento`, `atendimentos_online`, `vai_ate_cliente`; `dias_funcionamento`: 0 = segunda … 6 = domingo; `horarios_por_dia` JSONB `{dia: {abertura, fechamento, intervalo_inicio, intervalo_fim}}` (HH:MM 24h, intervalo dentro do horário); `tipos_produto`: `produto_fisico`, `produto_virtual`, `imovel`. Níveis dependentes são limpos quando o nível superior está desligado |
+| `catalogo_itens` | `agente_id`, `nome`, `nome_normalizado`, `tipo`, `preco_centavos`, `duracao`, `duracao_unidade`, `link`, `ativo` | Passo 5: 0–10 itens por agente; `tipo`: `servico`, `produto_fisico`, `produto_virtual`, `imovel`; nome normalizado (minúsculas, sem acentos) único por agente; duração > 0 obrigatória para `servico` e `produto_virtual` (virtual só em `dia`); compatível com as regras do agente |
+| `canais` | `agente_id`, `tipo`, `status`, `identificador_externo`, `credenciais_cifradas` | `tipo`: `whatsapp`, `messenger`, `instagram`, `widget`; `status`: `desconectado`, `conectado`, `erro`; índice único parcial em `(tipo, identificador_externo)` quando preenchido |
+| `conversas` | `agente_id`, `canal_id`, `contato_externo` | Uma conversa por contato e canal (chave única) |
+| `mensagens` | `conversa_id`, `direcao`, `conteudo`, `status_envio` | `direcao`: `entrada`/`saida`; histórico lido em janela de 40 turnos |
+| `planos` | `codigo` (`mensal`/`anual`), `preco_centavos`, `periodicidade_meses` | Seed: `mensal` 19990/1 (R$ 199,90/mês) e `anual` 179880/12 (R$ 149,90/mês, pago pelo ano inteiro) |
+| `assinaturas` | `agente_id`, `plano`, `status`, `inicio_em`, `fim_em`, `gateway_id` | `status`: `pendente`, `ativa`, `expirada`, `cancelada`; ativa e dentro do prazo libera a publicação |
+| `pagamentos` | `assinatura_id`, `gateway`, `gateway_id`, `tipo`, `valor_centavos`, `status`, `pago_em`, `payload` | Espelho idempotente do gateway (`gateway`, `gateway_id` únicos) |
 | `webhook_eventos` | `origem`, `chave`, `payload`, `processado_em` | Idempotência (`origem`, `chave` únicos) |
 
-Regras de integridade relevantes: um item de catálogo pertence a um agente; um canal externo (ex.: página do Facebook, número do WhatsApp) não pode estar conectado a mais de um agente; a assinatura ativa é condição para `agentes.status = publicado`.
+O runner de migrações mantém também `schema_migrations (versao, aplicada_em)`.
+
+Regras de integridade relevantes: um item de catálogo pertence a um agente; um canal externo (ex.: página do Facebook, número do WhatsApp) não pode estar conectado a mais de um agente; a assinatura ativa é condição para `agentes.status = publicado` (verificada pela API antes de publicar).
 
 ---
 
 ## 7. Superfície da API (v1)
 
-Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8.
+Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda: **[feito]** já implementado na demanda 4.1.1-3; **[4.1.1-x]** entra na demanda indicada.
 
 **Públicos**
-- `GET /healthz`, `GET /readyz`
-- `GET /webhooks/meta` (verificação) e `POST /webhooks/meta` (eventos)
-- `POST /webhooks/efipay` (notificações de pagamento)
-- `GET /widget.js` e `POST /v1/widget/{chave}/mensagens` (widget do site)
+- `GET /healthz` (vivo) e `GET /readyz` (ping no PostgreSQL) **[feito]**
+- `GET /v1/planos` (planos mensal e anual) **[feito]**
+- `GET /webhooks/meta` (verificação) e `POST /webhooks/meta` (eventos) **[4.1.1-5]**
+- `POST /webhooks/efipay` (notificações de pagamento) **[4.1.1-6]**
+- `GET /widget.js` e `POST /v1/widget/{chave}/mensagens` (widget do site) **[4.1.1-5]**
 
 **Autenticação**
-- `POST /v1/auth/registro`, `POST /v1/auth/login`, `POST /v1/auth/refresh`, `POST /v1/auth/logout`
-- `GET /v1/me`
+- `POST /v1/auth/registro`, `POST /v1/auth/login`, `POST /v1/auth/refresh`, `POST /v1/auth/logout` **[feito]**
+- `GET /v1/me` **[feito]**
 
 **Empresa e agentes**
-- `GET /v1/empresa`, `PUT /v1/empresa`
-- `GET/POST /v1/agentes`; `GET/PUT/DELETE /v1/agentes/{id}`
-- `POST /v1/agentes/{id}/teste` — chat simulado do wizard (teste do agente)
-- `POST /v1/agentes/{id}/publicar`, `POST /v1/agentes/{id}/despublicar`
+- `GET /v1/empresa`, `PUT /v1/empresa` **[feito]**
+- `GET/POST /v1/agentes`; `GET/PUT/DELETE /v1/agentes/{id}` **[feito]**
+- `POST /v1/agentes/{id}/teste` — chat simulado do wizard (teste do agente; resposta `{"resposta": "..."}`) **[feito]**
+- `PUT /v1/agentes/{id}/manual` (multipart, campo `arquivo`, PDF até 10 MB), `DELETE /v1/agentes/{id}/manual` **[feito]**
+- `POST /v1/agentes/{id}/publicar` (exige assinatura ativa; sem ela, `402 assinatura_inativa`), `POST /v1/agentes/{id}/despublicar` **[feito]**
 
 **Catálogo**
-- `GET/POST /v1/agentes/{id}/catalogo`; `PUT/DELETE /v1/catalogo/{itemId}`
+- `GET/POST /v1/agentes/{id}/catalogo` (máx. 10 itens); `PUT/DELETE /v1/catalogo/{itemId}` **[feito]**
 
 **Canais**
-- `GET /v1/agentes/{id}/canais`; `POST /v1/agentes/{id}/canais/meta` (inicia OAuth); `DELETE /v1/canais/{canalId}`
-- `GET /v1/canais/meta/callback` (retorno do OAuth)
+- `GET /v1/agentes/{id}/canais`; `POST /v1/agentes/{id}/canais/meta` (inicia OAuth); `DELETE /v1/canais/{canalId}` **[4.1.1-5]**
+- `GET /v1/canais/meta/callback` (retorno do OAuth) **[4.1.1-5]**
 
 **Assinatura**
-- `GET /v1/planos`; `GET /v1/agentes/{id}/assinatura`; `POST /v1/agentes/{id}/assinatura` (cria cobrança); `POST /v1/assinaturas/{id}/cancelar`
+- `GET /v1/planos` **[feito]**; `GET /v1/agentes/{id}/assinatura` (mais recente do agente) **[feito]**
+- `POST /v1/agentes/{id}/assinatura` (cria cobrança); `POST /v1/assinaturas/{id}/cancelar` **[4.1.1-6]**
 
 **Administração (interno)**
 - `GET /v1/admin/...` — métricas e suporte (evolução posterior)
@@ -235,9 +240,9 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8.
 
 **A. Treinar, assinar e publicar o agente**
 1. Cadastro/login no app → cadastro da empresa (segmento CNAE, estado, municípios).
-2. Wizard de 9 passos: Negócio → Agente (persona) → Atendimento (modalidades, dias/horários, duração, antecedência, limites) → Vendas → Catálogo (0–10 itens por agente, preço, duração, link) → Instruções (+ manual em PDF) → Contato → Teste (chat embutido) → Canais/Ativar.
-3. Escolha do plano (mensal/anual) → cobrança Efí Pay (ou compra in-app no app) → webhook confirma → `assinatura.status = ativa`.
-4. `POST /publicar`: a API revalida os dados obrigatórios e o gating de assinatura; o agente passa a responder nos canais conectados e no widget.
+2. Wizard de 9 passos: Negócio → Agente (nome, apresentação) → Atendimento (`realiza_agendamentos`, modalidades `local_atendimento`/`atendimentos_online`/`vai_ate_cliente`, `gerencia_agenda` com dias 0–6 e horário por dia com intervalo) → Vendas (`vende_produtos`, tipos `produto_fisico`/`produto_virtual`/`imovel`) → Catálogo (0–10 itens por agente: tipo, preço, duração e unidade, link) → Instruções (`regras_limite` + manual PDF até 10 MB) → Contato (responsável, WhatsApp do responsável e de transferência) → Teste (chat embutido) → Canais/Ativar.
+3. Escolha do plano (mensal/anual) → cobrança Efí Pay (ou compra in-app no app) → webhook confirma → `assinatura.status = ativa` (ativação via Efí Pay entra na 4.1.1-6; na 4.1.1-3 a API já valida a assinatura ativa).
+4. `POST /publicar`: a API revalida os dados obrigatórios e o gating de assinatura; com assinatura ativa o agente passa a `publicado` e responde nos canais conectados e no widget (ao criar, o agente já nasce com o canal `widget` `conectado`; os demais canais entram na 4.1.1-5).
 
 **B. Mensagem recebida → resposta**
 1. Webhook da Meta (ou chamada do widget) chega à API.
@@ -258,8 +263,8 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8.
 
 | Ambiente | Como roda |
 |---|---|
-| Desenvolvimento local | PostgreSQL via `deploy/docker-compose.yml` (serviço `db`) ou Docker local; `go run ./cmd/api` e `go run ./cmd/worker`; app: `flutter run`. |
-| Produção | Servidor próprio (Ubuntu 24.04 LTS, Docker + Compose) compartilhado com o Sistema; imagem do backend publicada no GHCR (`ghcr.io/marcos-p-s-s-a/theworldbusiness-backend`); `api` em `127.0.0.1:8081` atrás do Nginx; Cloudflare na frente; `worker` sem porta; `db` PostgreSQL 16 com volume próprio e `pg_dump` diário. |
+| Desenvolvimento local | PostgreSQL 16 via `deploy/docker-compose.yml` (serviço `db`, publicado em `127.0.0.1:5433` no host para não conflitar com o PostgreSQL do Sistema na 5432); `go run ./cmd/migrate` aplica as migrações; `go run ./cmd/api` e `go run ./cmd/worker`; app: `flutter run`. |
+| Produção | Servidor próprio (Ubuntu 24.04 LTS, Docker + Compose) compartilhado com o Sistema; imagem do backend publicada no GHCR (`ghcr.io/marcos-p-s-s-a/theworldbusiness-backend`); `migrate` roda até concluir (`service_completed_successfully`) antes de `api` e `worker`; `api` em `127.0.0.1:8081` atrás do Nginx; Cloudflare na frente; `worker` sem porta; `db` PostgreSQL 16 com volume próprio e `pg_dump` diário. |
 
 - **Domínio sugerido**: `api.theworldbusiness.com.br` (a confirmar) — o site institucional permanece em `www.theworldbusiness.com.br`.
 - **Ollama**: quando a RTX 3060 12 GB for instalada (última demanda), o Ollama roda no host e é acessado pelo container via `OLLAMA_URL=http://host.docker.internal:11434` (com `host-gateway` no Compose).
@@ -269,10 +274,11 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8.
 |---|---|---|
 | `APP_ENV` | `development` / `production` | api, worker |
 | `HTTP_ADDR` | endereço de escuta da API (padrão `:8080`) | api |
-| `DATABASE_URL` | conexão PostgreSQL (definida no Compose) | api, worker |
+| `DATABASE_URL` | conexão PostgreSQL (padrão local `localhost:5433`; definida no Compose como `db:5432`) | migrate, api, worker |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | credenciais do banco no Compose | deploy |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | LLM local | api, worker |
-| `JWT_SECRET`, `TOKEN_ENCRYPTION_KEY` | assinatura dos tokens e cifra das credenciais dos canais | api, worker |
+| `JWT_SECRET` | assinatura dos JWT (obrigatório em produção; efêmero em desenvolvimento se ausente) | api, worker |
+| `TOKEN_ENCRYPTION_KEY` | cifra das credenciais dos canais (4.1.1-5) | api, worker |
 | `META_APP_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN` | integração Meta | api, worker |
 | `EFIPAY_*` | credenciais e webhook do Efí Pay | api, worker |
 | `FRONTEND_URL` | CORS e links do app web | api |
@@ -291,9 +297,9 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8.
 
 ## 11. CI/CD
 
-- **`backend.yml`** (GitHub Actions): em push/PR que toquem `backend/**` — `gofmt`, `go vet`, `go test ./...` e `go build ./...` com a versão do `go.mod`.
+- **`backend.yml`** (GitHub Actions): em push/PR que toquem `backend/**` — `gofmt`, `go vet`, `go test ./...` e `go build ./...` com a versão do `go.mod` (o teste de integração com PostgreSQL é pulado quando `TEST_DATABASE_URL` não está definida).
 - **`app.yml`** (entra com o app Flutter): `flutter analyze`, `flutter test` e build web/Android; builds de loja (TestFlight e faixa interna do Google Play) nas demandas de publicação.
-- **Imagem e deploy**: build multi-stage do `backend/Dockerfile`; publicação no GHCR e `docker compose pull && up -d` no servidor (evolução natural da demanda 4.1.1-2).
+- **Imagem e deploy**: build multi-stage do `backend/Dockerfile` (binários `api`, `worker` e `migrate`); publicação no GHCR e `docker compose pull && up -d` no servidor, com `migrate` antes de `api`/`worker` (evolução natural da demanda 4.1.1-2).
 
 ---
 
@@ -303,10 +309,10 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8.
 |---|---|
 | 1. Arquitetura e estrutura dos repositórios | Este documento; monorepo `theworldbusiness` com `backend/`, `app/`, `deploy/`, `docs/`; esqueleto do backend Go compilando. |
 | 2. CI/CD | `backend/Dockerfile`, `deploy/docker-compose.yml`, `.github/workflows/backend.yml`. |
-| 3. API Go | `internal/auth`, `empresa`, `agente`, `catalogo`, `conversa` e rotas `/v1`. |
-| 4. Motor com LLM local via Ollama | `internal/motor` + `internal/llm` (Ollama) + fallback determinístico. |
+| 3. API Go | **Implementado (4.1.1-3)**: `internal/auth` (argon2id, JWT HS256, refresh rotativo), `empresa`, `agente` (regras do wizard, manual PDF), `catalogo` (nome normalizado, limite de 10), `conversa` (janela de 40 turnos), `assinatura` (planos + consulta + gating), `motor` (determinístico), `store` (pgx/v5), migrações embutidas (`0001_init`, `0002_seed_planos`), `cmd/migrate`, rotas `/v1` e testes unitários + integração com PostgreSQL. |
+| 4. Motor com LLM local via Ollama | `internal/motor` (interface `Respondedor` + `Deterministico` como fallback) já implementado; `internal/llm` (cliente Ollama) entra na 4.1.1-4. |
 | 5. Integrações Meta em Go | `internal/meta` + `internal/canais` (OAuth, webhook, idempotência). |
-| 6. Assinatura recorrente e gating | `internal/assinatura` + `internal/pagamento` (Efí Pay) e verificação de status. |
+| 6. Assinatura recorrente e gating | Consulta de planos/assinatura e gating de publicação já na 4.1.1-3 (`internal/assinatura`); cobrança recorrente Efí Pay, webhook e ativação em `internal/pagamento` + worker entram na 4.1.1-6. |
 | 7–12. App Flutter, push/deep links, analytics, builds de teste e submissão às lojas | `app/` (Flutter) e `app.yml`. |
 | 13. Base de produção | Scripts de carga inicial (empresas, serviços, divisões, estabelecimentos). |
 | 14. Home no CMS e links mortos | Fora do backend (site institucional). |

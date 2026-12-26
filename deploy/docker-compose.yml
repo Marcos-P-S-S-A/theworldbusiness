@@ -13,11 +13,27 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD em deploy/.env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    ports:
+      # Apenas loopback, em porta própria para não conflitar com o PostgreSQL do Sistema (5432).
+      - "127.0.0.1:5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-theworldbusiness} -d ${DB_NAME:-theworldbusiness}"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # Aplica as migrações SQL versionadas (embutidas no binário) e encerra.
+  migrate:
+    image: ghcr.io/marcos-p-s-s-a/theworldbusiness-backend:${IMAGE_TAG:-latest}
+    command: ["/usr/local/bin/migrate"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${DB_USER:-theworldbusiness}:${DB_PASSWORD}@db:5432/${DB_NAME:-theworldbusiness}?sslmode=disable
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
 
   api:
     image: ghcr.io/marcos-p-s-s-a/theworldbusiness-backend:${IMAGE_TAG:-latest}
@@ -36,6 +52,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     image: ghcr.io/marcos-p-s-s-a/theworldbusiness-backend:${IMAGE_TAG:-latest}
@@ -51,6 +69,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   postgres_data:

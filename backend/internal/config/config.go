@@ -16,6 +16,7 @@ type Config struct {
 	FrontendURL   string
 	MetaAppID     string
 	MetaAppSecret string
+	JWTSecret     string
 }
 
 // Load lê as variáveis de ambiente e aplica os padrões de desenvolvimento.
@@ -23,12 +24,13 @@ func Load() Config {
 	return Config{
 		Env:           env("APP_ENV", "development"),
 		HTTPAddr:      env("HTTP_ADDR", ":8080"),
-		DatabaseURL:   env("DATABASE_URL", "postgres://theworldbusiness:theworldbusiness@localhost:5432/theworldbusiness?sslmode=disable"),
+		DatabaseURL:   env("DATABASE_URL", "postgres://theworldbusiness:theworldbusiness@localhost:5433/theworldbusiness?sslmode=disable"),
 		OllamaURL:     env("OLLAMA_URL", "http://localhost:11434"),
 		OllamaModel:   env("OLLAMA_MODEL", ""),
 		FrontendURL:   env("FRONTEND_URL", "http://localhost:8080"),
 		MetaAppID:     env("META_APP_ID", ""),
 		MetaAppSecret: env("META_APP_SECRET", ""),
+		JWTSecret:     env("JWT_SECRET", ""),
 	}
 }
 

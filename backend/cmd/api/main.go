@@ -22,6 +22,7 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/config"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/empresa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/httpapi"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/llm"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/motor"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/store"
 )
@@ -65,7 +66,18 @@ func main() {
 	assinaturaSvc := assinatura.Novo(st.Assinaturas())
 	agenteSvc := agente.Novo(st.Agentes(), empresaSvc, assinaturaSvc)
 	catalogoSvc := catalogo.Novo(st.Catalogo(), agenteSvc)
-	motorSvc := motor.Novo(agenteSvc, catalogoSvc, nil)
+
+	// Motor: LLM local via Ollama quando OLLAMA_MODEL está definido; senão (ou em falha) determinístico.
+	var respondedor motor.Respondedor = motor.Deterministico{}
+	if cfg.OllamaModel != "" {
+		clienteLLM := llm.Novo(cfg.OllamaURL, cfg.OllamaModel)
+		respondedor = motor.NovoLLM(clienteLLM, logger)
+		logger.Info("motor com LLM local via Ollama", "url", cfg.OllamaURL, "modelo", cfg.OllamaModel)
+		verificarModeloLLM(ctx, clienteLLM, logger)
+	} else {
+		logger.Info("motor deterministico (OLLAMA_MODEL nao definido)")
+	}
+	motorSvc := motor.Novo(agenteSvc, catalogoSvc, respondedor)
 
 	handler := httpapi.NewRouter(httpapi.Deps{
 		Logger:      logger,
@@ -105,6 +117,23 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("api encerrada")
+}
+
+// verificarModeloLLM só registra aviso no arranque se o Ollama ou o modelo não estiverem
+// acessíveis; a API continua no ar com o fallback determinístico do motor.
+func verificarModeloLLM(ctx context.Context, cliente *llm.Client, logger *slog.Logger) {
+	ctxVerif, cancelar := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelar()
+	ok, err := cliente.PossuiModelo(ctxVerif)
+	if err != nil {
+		logger.Warn("Ollama indisponivel no arranque; o motor usara o fallback deterministico ate o LLM responder",
+			"url", cliente.URL(), "modelo", cliente.Modelo(), "err", err)
+		return
+	}
+	if !ok {
+		logger.Warn("modelo nao encontrado no Ollama; instale com \"ollama pull <modelo>\" (enquanto isso vale o fallback deterministico)",
+			"modelo", cliente.Modelo())
+	}
 }
 
 // segredoJWT usa JWT_SECRET; em desenvolvimento aceita um segredo aleatório temporário.

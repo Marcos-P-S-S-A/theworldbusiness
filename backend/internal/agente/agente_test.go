@@ -117,6 +117,7 @@ func (r *repoFake) BuscarManualPDF(_ context.Context, id string) (string, []byte
 
 type empresasFake struct {
 	porUsuario map[string]string
+	nomes      map[string]string
 }
 
 func (f empresasFake) IDDoUsuario(_ context.Context, usuarioID string) (string, error) {
@@ -125,6 +126,10 @@ func (f empresasFake) IDDoUsuario(_ context.Context, usuarioID string) (string, 
 		return "", apperr.Conflito("empresa_nao_cadastrada", "Cadastre a empresa antes de continuar.")
 	}
 	return id, nil
+}
+
+func (f empresasFake) NomeDoUsuario(_ context.Context, usuarioID string) (string, error) {
+	return f.nomes[usuarioID], nil
 }
 
 type assinaturasFake struct {
@@ -357,6 +362,10 @@ func TestManualPdfDoAgente(t *testing.T) {
 		t.Fatalf("Criar: %v", err)
 	}
 
+	if nome, conteudo, err := svc.ManualPDF(ctx, "u1", agente.ID); err != nil || nome != "" || len(conteudo) != 0 {
+		t.Fatalf("agente sem manual deveria devolver vazio: nome=%q conteudo=%d err=%v", nome, len(conteudo), err)
+	}
+
 	if err := svc.SalvarManualPDF(ctx, "u1", agente.ID, "manual.pdf", []byte("nao sou pdf")); erroApp(t, err).Campos["arquivo"] == "" {
 		t.Fatal("arquivo não-PDF deveria ser rejeitado")
 	}
@@ -381,6 +390,12 @@ func TestManualPdfDoAgente(t *testing.T) {
 	}
 	if string(salvo) != string(conteudo) {
 		t.Fatal("conteúdo salvo difere do enviado")
+	}
+	if nomeLido, conteudoLido, err := svc.ManualPDF(ctx, "u1", agente.ID); err != nil || nomeLido != "Manual da Barbearia.PDF" || string(conteudoLido) != string(conteudo) {
+		t.Fatalf("ManualPDF = %q, %q, %v", nomeLido, string(conteudoLido), err)
+	}
+	if _, _, err := svc.ManualPDF(ctx, "u2", agente.ID); erroApp(t, err).Status != 404 {
+		t.Fatal("outro usuário não pode ler o manual")
 	}
 
 	if err := svc.SalvarManualPDF(ctx, "u2", agente.ID, "manual.pdf", conteudo); erroApp(t, err).Status != 404 {

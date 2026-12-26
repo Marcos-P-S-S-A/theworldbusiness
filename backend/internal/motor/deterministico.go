@@ -1,6 +1,6 @@
 // Package motor orquestra a resposta dos agentes de IA.
-// Nesta etapa entrega o responderdor determinístico (catálogo + regras);
-// o LLM local via Ollama entra na demanda 4.1.1-4 reaproveitando o fallback.
+// O respondedor principal usa o LLM local via Ollama (internal/llm) quando
+// há modelo configurado; o Deterministico (catálogo + regras) é o fallback.
 package motor
 
 import (
@@ -22,7 +22,12 @@ type Contexto struct {
 	Regras                agente.Regras
 	Itens                 []catalogo.Item
 	WhatsAppTransferencia string
-	Historico             []conversa.Mensagem
+	NomeResponsavel       string
+	// ManualNome é o nome do PDF enviado pela empresa; ManualTexto é o trecho
+	// extraído do PDF (vazio se não houver manual ou se for digitalizado).
+	ManualNome  string
+	ManualTexto string
+	Historico   []conversa.Mensagem
 }
 
 // Respondedor gera a resposta do agente para uma mensagem.

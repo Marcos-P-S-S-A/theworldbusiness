@@ -60,6 +60,9 @@ func TestEmpresaCriarAtualizarEObter(t *testing.T) {
 	if _, err := svc.IDDoUsuario(ctx, "u1"); erroApp(t, err).Codigo != "empresa_nao_cadastrada" {
 		t.Fatalf("IDDoUsuario sem empresa deveria ser conflito")
 	}
+	if nome, err := svc.NomeDoUsuario(ctx, "u1"); err != nil || nome != "" {
+		t.Fatalf("NomeDoUsuario sem empresa = %q, %v", nome, err)
+	}
 
 	criada, err := svc.Atualizar(ctx, "u1", Entrada{
 		Nome:         "  Barbearia do Zé ",
@@ -83,6 +86,9 @@ func TestEmpresaCriarAtualizarEObter(t *testing.T) {
 	id, err := svc.IDDoUsuario(ctx, "u1")
 	if err != nil || id != criada.ID {
 		t.Fatalf("IDDoUsuario = %q, %v", id, err)
+	}
+	if nome, err := svc.NomeDoUsuario(ctx, "u1"); err != nil || nome != "Barbearia do Zé" {
+		t.Fatalf("NomeDoUsuario = %q, %v", nome, err)
 	}
 
 	// Segunda gravação atualiza mantendo o mesmo ID.

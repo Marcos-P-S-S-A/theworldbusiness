@@ -30,7 +30,7 @@ Fora de escopo do novo backend (mas considerado nas integrações): o site insti
 |---|---|
 | Servidor próprio, compartilhado com o Sistema (Django/PostgreSQL) | Ubuntu 24.04 LTS, Docker + Docker Compose, Nginx como proxy reverso e Cloudflare; domínio/subdomínio próprio do backend; portas publicadas apenas em `127.0.0.1`. |
 | 30 GB de RAM e um único computador (do fundador) | Poucos serviços, binário Go único por processo, PostgreSQL enxuto; LLM local no Ollama como serviço à parte. |
-| RTX 3060 12 GB “a ser adquirida” — **última demanda** | O motor isola o acesso ao LLM atrás de uma interface (`llm.Client`); enquanto a placa não existir, o motor funciona com o fallback determinístico (catálogo + regras, como no legado) e o Ollama entra depois, sem mudar o restante. |
+| RTX 3060 12 GB “a ser adquirida” — **última demanda** | O motor isola o acesso ao LLM atrás de interfaces (`llm.Client` / `Respondedor`): o cliente HTTP do Ollama já está implementado (4.1.1-4) e só é ligado quando `OLLAMA_MODEL` é definido; até lá o motor funciona com o fallback determinístico (catálogo + regras), sem mudar o restante. |
 | Novo sistema greenfield, sem depender do código legado (Django) | Nada de reaproveitar models/views Django; o legado serve apenas como referência de comportamento e de regras de negócio. |
 | LGPD e regras das lojas (Apple/Google) | Consentimento, política de privacidade/termos, Data Safety/Privacy Labels, identificação clara do bot, compra in-app observada no app. |
 | Equipe de uma pessoa | Monorepo, biblioteca padrão do Go onde for possível, poucas dependências, CI simples e deploy reproduzível. |
@@ -92,9 +92,13 @@ Decisões de implementação:
 
 ### 4.2 Motor de conversa e LLM local
 
-- O **motor** (`internal/motor`) orquestra cada mensagem recebida: carrega agente, regras e catálogo (e, quando houver canais, instruções, manual e histórico); monta o contexto e produz a resposta através da interface `Respondedor`.
-- **Estado atual (demanda 4.1.1-3)**: o respondedor é o **determinístico** (`Deterministico`), que já entrega saudação com apresentação e lista de preços, orçamento de um ou vários itens do catálogo (nome normalizado sem acento, duração, link e total), gatilhos de preço/tabela e transferência para atendimento humano com link direto `https://wa.me/<dígitos>`. O histórico de conversa é modelado em `internal/conversa` (janela de 40 turnos).
-- **LLM local (4.1.1-4)**: o cliente HTTP do **Ollama** (`internal/llm`, `OLLAMA_URL`, `OLLAMA_MODEL`) entra como outro `Respondedor`/provedor plugável, com timeout e retentativa curta; na indisponibilidade do LLM o `Deterministico` continua sendo o fallback.
+- O **motor** (`internal/motor`) orquestra cada mensagem recebida: carrega agente, regras, empresa, catálogo, manual PDF e histórico; monta o contexto (`Contexto`) e produz a resposta através da interface `Respondedor`.
+- **Implementado (4.1.1-3/4)**:
+  - **`Deterministico`** — saudação com apresentação e lista de preços, orçamento de um ou vários itens do catálogo (nome normalizado sem acento, duração, link e total), gatilhos de preço/tabela e transferência para atendimento humano com link direto `https://wa.me/<dígitos>`. É o fallback e o respondedor padrão quando `OLLAMA_MODEL` está vazio.
+  - **`LLM`** (`internal/motor/llm.go` + `prompt.go`) — monta o prompt do sistema com a persona, as regras do wizard (modalidades, dias e horários por dia, tipos de produto, `regras_limite`), o catálogo ativo com preços, o trecho do **manual PDF** extraído por `internal/pdftext` (até 8.000 caracteres, cache em memória por SHA-256 do conteúdo) e o link de transferência; envia sistema + últimas 40 mensagens do histórico (`internal/conversa`) + mensagem atual pelo cliente do **Ollama**.
+  - **`internal/llm`** — cliente HTTP do Ollama com a biblioteca padrão: `POST /api/chat` com `stream: false` (`temperature` 0.4, `num_predict` 600, `num_ctx` 8192), timeout de 90 s por tentativa e até 2 tentativas em erro de rede/HTTP 5xx (sem repetir em 4xx); `GET /api/tags` permite conferir o modelo no arranque (a API só avisa no log e continua no ar).
+  - **Validação da resposta e fallback** — blocos de raciocínio de modelos locais e aspas envolventes são removidos; todo valor `R$` citado precisa existir no catálogo ou em somas de itens ativos e todo link precisa ser do catálogo ou o de transferência; em falha do Ollama, timeout, resposta vazia ou dado inventado, o `Deterministico` responde e um aviso é registrado no log (sem conteúdo da mensagem). Mensagem vazia (saudação inicial) é sempre determinística, para garantir a lista de preços exata.
+  - **Seleção por ambiente** — `OLLAMA_MODEL` definido liga o respondedor `LLM`; vazio mantém apenas o determinístico. `OLLAMA_URL` padrão `http://localhost:11434` (no Compose, `http://host.docker.internal:11434`).
 - Regras do motor que valem independentemente do provedor: cotação de um ou vários itens; saudação com lista de preços; encaminhamento para agendamento/compra; transferência ao humano com link direto de WhatsApp; janela de **40 turnos por canal**; registro de todas as mensagens (entrada e saída) em `mensagens`.
 - O agente só responde se a assinatura estiver ativa (gating verificado antes de publicar e em cada ciclo do worker).
 
@@ -154,7 +158,9 @@ theworldbusiness/
 │   │   ├── agente/               # agente, persona, regras, manual PDF
 │   │   ├── catalogo/             # itens, nome normalizado, limite de 10
 │   │   ├── conversa/             # conversas, mensagens, histórico (40 turnos)
-│   │   ├── motor/                # orquestração e respondedor determinístico
+│   │   ├── motor/                # orquestração, respondedor LLM e determinístico
+│   │   ├── llm/                  # cliente HTTP do Ollama (LLM local)
+│   │   ├── pdftext/              # extração de texto do manual PDF
 │   │   ├── assinatura/           # planos, assinaturas, gating
 │   │   └── store/                # persistência PostgreSQL (pgx/v5)
 │   └── migrations/               # migrações SQL versionadas (//go:embed)
@@ -169,7 +175,7 @@ theworldbusiness/
         └── app.yml               # analyze, testes e builds web/APK (Flutter)
 ```
 
-Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor`, `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Entram nas demandas seguintes: `internal/llm` (4.1.1-4), `internal/meta` e `internal/canais` (4.1.1-5), `internal/pagamento` (4.1.1-6) e os recursos do app Flutter (4.1.1-7 a 12).
+Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor` (determinístico), `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Implementado na demanda 4.1.1-4: `llm`, `pdftext` e, em `motor`, o prompt (`prompt.go`) e o respondedor `LLM` com fallback determinístico. Entram nas demandas seguintes: `internal/meta` e `internal/canais` (4.1.1-5), `internal/pagamento` (4.1.1-6) e os recursos do app Flutter (4.1.1-7 a 12).
 
 ---
 
@@ -268,7 +274,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | Produção | Servidor próprio (Ubuntu 24.04 LTS, Docker + Compose) compartilhado com o Sistema; imagem do backend publicada no GHCR (`ghcr.io/marcos-p-s-s-a/theworldbusiness-backend`); `migrate` roda até concluir (`service_completed_successfully`) antes de `api` e `worker`; `api` em `127.0.0.1:8081` atrás do Nginx; Cloudflare na frente; `worker` sem porta; `db` PostgreSQL 16 com volume próprio e `pg_dump` diário. |
 
 - **Domínio sugerido**: `api.theworldbusiness.com.br` (a confirmar) — o site institucional permanece em `www.theworldbusiness.com.br`.
-- **Ollama**: quando a RTX 3060 12 GB for instalada (última demanda), o Ollama roda no host e é acessado pelo container via `OLLAMA_URL=http://host.docker.internal:11434` (com `host-gateway` no Compose).
+- **Ollama**: já instalado no servidor; o container acessa pelo host via `OLLAMA_URL=http://host.docker.internal:11434` (com `host-gateway` no Compose). Definir `OLLAMA_MODEL` (ex.: `llama3.1:8b`) liga o LLM no motor; vazio = respondedor determinístico. A aquisição/uso da RTX 3060 12 GB no atendimento é a última demanda.
 - **Backups e monitoramento**: `pg_dump` diário com retenção externa; logs JSON no `stdout` coletados pelo Docker; `/healthz` e `/readyz` para monitoramento.
 
 | Variável | Uso | Onde |
@@ -277,7 +283,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | `HTTP_ADDR` | endereço de escuta da API (padrão `:8080`) | api |
 | `DATABASE_URL` | conexão PostgreSQL (padrão local `localhost:5433`; definida no Compose como `db:5432`) | migrate, api, worker |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | credenciais do banco no Compose | deploy |
-| `OLLAMA_URL`, `OLLAMA_MODEL` | LLM local | api, worker |
+| `OLLAMA_URL`, `OLLAMA_MODEL` | LLM local (Ollama): URL e modelo; `OLLAMA_MODEL` vazio = só respondedor determinístico | api, worker |
 | `JWT_SECRET` | assinatura dos JWT (obrigatório em produção; efêmero em desenvolvimento se ausente) | api, worker |
 | `TOKEN_ENCRYPTION_KEY` | cifra das credenciais dos canais (4.1.1-5) | api, worker |
 | `META_APP_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN` | integração Meta | api, worker |
@@ -313,7 +319,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | 1. Arquitetura e estrutura dos repositórios | Este documento; monorepo `theworldbusiness` com `backend/`, `app/`, `deploy/`, `docs/`; esqueleto do backend Go compilando. |
 | 2. CI/CD | `backend.yml` (testes com PostgreSQL de serviço, imagem GHCR, deploy SSH/Compose), `app.yml` (analyze, testes, builds web + APK), `backend/Dockerfile`, `deploy/docker-compose.yml` e `deploy/README.md`. |
 | 3. API Go | **Implementado (4.1.1-3)**: `internal/auth` (argon2id, JWT HS256, refresh rotativo), `empresa`, `agente` (regras do wizard, manual PDF), `catalogo` (nome normalizado, limite de 10), `conversa` (janela de 40 turnos), `assinatura` (planos + consulta + gating), `motor` (determinístico), `store` (pgx/v5), migrações embutidas (`0001_init`, `0002_seed_planos`), `cmd/migrate`, rotas `/v1` e testes unitários + integração com PostgreSQL. |
-| 4. Motor com LLM local via Ollama | `internal/motor` (interface `Respondedor` + `Deterministico` como fallback) já implementado; `internal/llm` (cliente Ollama) entra na 4.1.1-4. |
+| 4. Motor com LLM local via Ollama | **Implementado (4.1.1-4)**: `internal/llm` (cliente HTTP do Ollama com timeout/retentativa), `internal/pdftext` (texto do manual PDF), `internal/motor` (prompt com persona/regras/catálogo/manual/histórico, respondedor `LLM`, validação de preços e links e fallback determinístico) e testes (servidor Ollama falso + integração PostgreSQL). |
 | 5. Integrações Meta em Go | `internal/meta` + `internal/canais` (OAuth, webhook, idempotência). |
 | 6. Assinatura recorrente e gating | Consulta de planos/assinatura e gating de publicação já na 4.1.1-3 (`internal/assinatura`); cobrança recorrente Efí Pay, webhook e ativação em `internal/pagamento` + worker entram na 4.1.1-6. |
 | 7–12. App Flutter, push/deep links, analytics, builds de teste e submissão às lojas | `app/` (Flutter) e `app.yml`. |
@@ -328,6 +334,6 @@ As demandas operacionais (testes, agentes offline, vídeos com dados fictícios,
 
 1. Host definitivo da API (`api.theworldbusiness.com.br`) e do app web.
 2. Nome do repositório remoto no GitHub (`Marcos-P-S-S-A/theworldbusiness`) e visibilidade (público/privado).
-3. Modelo do Ollama a usar quando a RTX 3060 for instalada (definido na última demanda).
+3. Modelo do Ollama a usar (`OLLAMA_MODEL`) — definido na última demanda (RTX 3060 12 GB); o Ollama já está instalado no servidor.
 4. Provedor de e-mail transacional (o Sistema já usa Zoho) para verificação de conta e recuperação de senha.
 5. Estratégia de compra in-app do app (compras nativas das lojas x gateway no web) — definida na fase do app.

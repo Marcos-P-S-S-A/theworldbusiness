@@ -19,7 +19,7 @@ docs/       Documentação técnica (arquitetura.md)
 - Go 1.27+
 - Flutter 3.50+ (Dart 3.14+)
 - Docker + Docker Compose (PostgreSQL 16 em desenvolvimento)
-- Ollama com a RTX 3060 12 GB — instalado por último, conforme a ordem das demandas
+- Ollama (LLM local) no servidor com a RTX 3060 12 GB — o cliente do Ollama no motor já está pronto (4.1.1-4); `OLLAMA_MODEL` vazio usa o respondedor determinístico
 
 ## Desenvolvimento local
 
@@ -40,6 +40,8 @@ go run ./cmd/worker     # worker de jobs assíncronos (placeholder nesta etapa)
 ```
 
 Sem `JWT_SECRET` no `.env`, a API em desenvolvimento usa um segredo aleatório efêmero (sessões expiram ao reiniciar); em `APP_ENV=production` o `JWT_SECRET` é obrigatório.
+
+Motor de conversa: com `OLLAMA_MODEL` vazio, o chat de teste usa só o respondedor determinístico (catálogo + regras). Com `OLLAMA_MODEL` definido (ex.: `llama3.1:8b`), o motor monta o prompt com persona, regras do wizard, catálogo ativo, texto do manual PDF e histórico, chama o Ollama em `OLLAMA_URL` (`POST /api/chat`, timeout de 90 s, até 2 tentativas em falha transitória) e **cai no determinístico** se o Ollama falhar ou se a resposta citar preço/link fora dos dados; a saudação inicial (mensagem vazia) é sempre determinística. No arranque, a API apenas avisa no log se o Ollama/modelo não responder. Em desenvolvimento sem Ollama, os testes usam um servidor falso (`httptest`).
 
 Testes e verificações do backend:
 
@@ -83,11 +85,11 @@ Envelope de erro: `{"erro":{"codigo":"...","mensagem":"...","campos":{...}?}}`. 
 - **Infraestrutura**: `GET /healthz`, `GET /readyz`
 - **Autenticação**: `POST /v1/auth/registro`, `/login`, `/refresh`, `/logout`; `GET /v1/me`
 - **Empresa**: `GET /v1/empresa`, `PUT /v1/empresa`
-- **Agentes**: `GET/POST /v1/agentes`; `GET/PUT/DELETE /v1/agentes/{id}`; `POST /v1/agentes/{id}/teste` (chat de teste, motor determinístico); `POST /v1/agentes/{id}/publicar` (exige assinatura ativa; senão `402 assinatura_inativa`) e `/despublicar`; `PUT/DELETE /v1/agentes/{id}/manual` (PDF até 10 MB, multipart campo `arquivo`)
+- **Agentes**: `GET/POST /v1/agentes`; `GET/PUT/DELETE /v1/agentes/{id}`; `POST /v1/agentes/{id}/teste` (chat de teste: LLM local via Ollama quando `OLLAMA_MODEL` está definido, com fallback determinístico; sem ele, determinístico); `POST /v1/agentes/{id}/publicar` (exige assinatura ativa; senão `402 assinatura_inativa`) e `/despublicar`; `PUT/DELETE /v1/agentes/{id}/manual` (PDF até 10 MB, multipart campo `arquivo`)
 - **Catálogo**: `GET/POST /v1/agentes/{id}/catalogo` (máx. 10 itens); `PUT/DELETE /v1/catalogo/{itemId}`
 - **Assinatura**: `GET /v1/planos` (público: `mensal` R$ 199,90/mês; `anual` R$ 149,90/mês, pago pelo ano inteiro); `GET /v1/agentes/{id}/assinatura`
 
-Entram nas próximas demandas: webhooks/canais Meta e widget (4.1.1-5), cobrança Efí Pay e rotas de contratação/cancelamento (4.1.1-6) e o LLM via Ollama no motor (4.1.1-4).
+Entram nas próximas demandas: webhooks/canais Meta e widget (4.1.1-5), cobrança Efí Pay e rotas de contratação/cancelamento (4.1.1-6), o app Flutter (4.1.1-7 a 12) e a base de produção (4.1.1-13).
 
 ## CI/CD
 
@@ -116,7 +118,7 @@ As demandas seguem o *Planejamento Estratégico — The World Business* (seção
 - [x] 4.1.1-1 — Arquitetura do novo sistema e estrutura do repositório
 - [x] 4.1.1-2 — CI/CD (testes + integração PostgreSQL, imagem no GHCR, deploy SSH/Compose e builds web/APK; falta apenas cadastrar os segredos do servidor quando o host for definido)
 - [x] 4.1.1-3 — API Go (auth, empresa, agentes, regras do wizard, catálogo, manual PDF, chat de teste determinístico, planos/assinatura com gating, migrações e testes)
-- [ ] 4.1.1-4 — Motor de conversa com LLM local via Ollama
+- [x] 4.1.1-4 — Motor de conversa com LLM local via Ollama (`internal/llm` com timeout/retentativa, prompt com persona/regras/catálogo/manual PDF (`internal/pdftext`)/histórico, validação de preços e links, fallback determinístico e testes unitários + integração com PostgreSQL)
 - [ ] 4.1.1-5 — Integrações Meta em Go
 - [ ] 4.1.1-6 — Assinatura recorrente e gating (cobrança Efí Pay)
 - [ ] 4.1.1-7 a 12 — App Flutter, push/deep links, analytics, builds de teste e lojas

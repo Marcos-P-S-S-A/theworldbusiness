@@ -81,6 +81,7 @@ type Repository interface {
 // EmpresaResolver informa a empresa do usuário ou erro se ainda não existir.
 type EmpresaResolver interface {
 	IDDoUsuario(ctx context.Context, usuarioID string) (string, error)
+	NomeDoUsuario(ctx context.Context, usuarioID string) (string, error)
 }
 
 // AssinaturaChecker verifica se o agente tem assinatura ativa (gating).
@@ -120,6 +121,11 @@ func (s *Service) Listar(ctx context.Context, usuarioID string) ([]Agente, error
 // Obter devolve um agente do usuário.
 func (s *Service) Obter(ctx context.Context, usuarioID, agenteID string) (*Agente, error) {
 	return s.obterDoUsuario(ctx, usuarioID, agenteID)
+}
+
+// NomeEmpresa devolve o nome da empresa do usuário (vazio se ainda não existir).
+func (s *Service) NomeEmpresa(ctx context.Context, usuarioID string) (string, error) {
+	return s.empresas.NomeDoUsuario(ctx, usuarioID)
 }
 
 // ResumoCatalogo devolve as regras do agente relevantes para o catálogo.
@@ -282,6 +288,23 @@ func (s *Service) RemoverManualPDF(ctx context.Context, usuarioID, agenteID stri
 		return err
 	}
 	return s.repo.RemoverManualPDF(ctx, agente.ID)
+}
+
+// ManualPDF devolve nome e conteúdo do manual PDF do agente do usuário.
+// Sem manual, devolve valores vazios e nenhum erro.
+func (s *Service) ManualPDF(ctx context.Context, usuarioID, agenteID string) (string, []byte, error) {
+	agenteAtual, err := s.obterDoUsuario(ctx, usuarioID, agenteID)
+	if err != nil {
+		return "", nil, err
+	}
+	nome, conteudo, err := s.repo.BuscarManualPDF(ctx, agenteAtual.ID)
+	if err != nil {
+		if errors.Is(err, ErrManualNaoEncontrado) {
+			return "", nil, nil
+		}
+		return "", nil, err
+	}
+	return nome, conteudo, nil
 }
 
 type dadosValidados struct {

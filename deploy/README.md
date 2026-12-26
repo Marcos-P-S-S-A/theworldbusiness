@@ -22,6 +22,7 @@ chmod 600 deploy/.env
   `echo "<token>" | docker login ghcr.io -u Marcos-P-S-S-A --password-stdin`
   (em repositório público, a imagem pode ser tornada pública nas configurações do pacote no GitHub e o login deixa de ser necessário).
 - O PostgreSQL do TheWorldBusiness sobe no próprio Compose, publicado só em `127.0.0.1:5433` (o PostgreSQL do Sistema usa a 5432). O `api` escuta em `127.0.0.1:8081` para o Nginx/Cloudflare na frente.
+- O **Ollama** já está instalado no servidor (porta `11434` no host); o Compose aponta `OLLAMA_URL=http://host.docker.internal:11434` com `host-gateway`. Preencha `OLLAMA_MODEL` em `deploy/.env` (ex.: `llama3.1:8b`, instalado no servidor com `ollama pull llama3.1:8b`) para o motor usar o LLM local; vazio mantém o respondedor determinístico. Se o Ollama/modelo falhar, o motor cai no determinístico e registra aviso no log do `api`.
 
 ## Segredos no GitHub (Settings → Secrets and variables → Actions)
 

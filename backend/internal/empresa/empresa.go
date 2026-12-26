@@ -76,6 +76,18 @@ func (s *Service) IDDoUsuario(ctx context.Context, usuarioID string) (string, er
 	return empresa.ID, nil
 }
 
+// NomeDoUsuario devolve o nome da empresa do usuário (vazio se ainda não existir).
+func (s *Service) NomeDoUsuario(ctx context.Context, usuarioID string) (string, error) {
+	empresa, err := s.repo.BuscarPorUsuario(ctx, usuarioID)
+	if err != nil {
+		if errors.Is(err, ErrNaoEncontrada) {
+			return "", nil
+		}
+		return "", err
+	}
+	return empresa.Nome, nil
+}
+
 var ufsValidas = map[string]bool{
 	"AC": true, "AL": true, "AP": true, "AM": true, "BA": true, "CE": true, "DF": true,
 	"ES": true, "GO": true, "MA": true, "MT": true, "MS": true, "MG": true, "PA": true,

@@ -3,6 +3,8 @@ import 'package:go_router/go_router.dart';
 
 import 'telas/auth/login_tela.dart';
 import 'telas/auth/registro_tela.dart';
+import 'telas/cliente/cliente_entrada_tela.dart';
+import 'telas/cliente/cliente_tela.dart';
 import 'telas/empresa/empresa_tela.dart';
 import 'telas/painel/painel_tela.dart';
 import 'telas/portao_tela.dart';
@@ -21,6 +23,11 @@ final roteadorProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/agentes/:id/wizard',
         builder: (context, state) => WizardTela(agenteId: state.pathParameters['id'] ?? ''),
+      ),
+      GoRoute(path: '/cliente', builder: (context, state) => const ClienteEntradaTela()),
+      GoRoute(
+        path: '/cliente/:chave',
+        builder: (context, state) => ClienteTela(chave: state.pathParameters['chave'] ?? ''),
       ),
     ],
   );

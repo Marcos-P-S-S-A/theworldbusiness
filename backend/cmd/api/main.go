@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/agendamento"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/agente"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/assinatura"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/auth"
@@ -185,6 +186,13 @@ func main() {
 		logger.Error("falha ao criar servico de canais", "err", err)
 		os.Exit(1)
 	}
+	agendamentoSvc := agendamento.Novo(agendamento.Dependencias{
+		Widgets:  canaisSvc,
+		Empresas: empresaSvc,
+		Catalogo: catalogoSvc,
+		Repo:     st.Agendamentos(),
+		Logger:   logger,
+	})
 
 	handler := httpapi.NewRouter(httpapi.Deps{
 		Logger:      logger,
@@ -196,6 +204,7 @@ func main() {
 		Assinatura:  assinaturaSvc,
 		Motor:       motorSvc,
 		Canais:      canaisSvc,
+		Agendamento: agendamentoSvc,
 		FrontendURL: cfg.FrontendURL,
 	})
 

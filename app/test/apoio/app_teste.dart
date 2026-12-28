@@ -24,18 +24,34 @@ void usarJanelaAlta(WidgetTester tester) {
   addTearDown(tester.view.reset);
 }
 
-/// Toca em um widget, rolando até ele quando necessário.
+/// Indica se o widget está construído e com o centro dentro da área visível da janela.
+bool _visivelNaJanela(WidgetTester tester, Finder finder) {
+  final elementos = finder.evaluate();
+  if (elementos.isEmpty) return false;
+  final objeto = elementos.first.renderObject;
+  if (objeto is! RenderBox || !objeto.hasSize) return false;
+  final centro = objeto.localToGlobal(objeto.size.center(Offset.zero));
+  final tela = tester.view.physicalSize / tester.view.devicePixelRatio;
+  return centro.dx >= 0 && centro.dy >= 0 && centro.dx <= tela.width && centro.dy <= tela.height;
+}
+
+/// Toca em um widget; só rola até ele quando está fora da área visível (evita
+/// deslocar abas/PageViews quando o widget já está à vista).
 Future<void> tocar(WidgetTester tester, Finder finder) async {
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
+  if (!_visivelNaJanela(tester, finder)) {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+  }
   await tester.tap(finder);
   await tester.pumpAndSettle();
 }
 
-/// Digita em um campo, rolando até ele quando necessário.
+/// Digita em um campo; só rola até ele quando está fora da área visível.
 Future<void> digitar(WidgetTester tester, Finder finder, String texto) async {
-  await tester.ensureVisible(finder);
-  await tester.pump();
+  if (!_visivelNaJanela(tester, finder)) {
+    await tester.ensureVisible(finder);
+    await tester.pump();
+  }
   await tester.enterText(finder, texto);
   await tester.pump();
 }

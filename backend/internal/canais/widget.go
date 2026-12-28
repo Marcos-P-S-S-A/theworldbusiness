@@ -48,29 +48,8 @@ func (s *Service) ConversarWidget(ctx context.Context, chave, contato, mensagem 
 		return nil, apperr.Validacao(campos)
 	}
 
-	canal, err := s.repo.BuscarPorExterno(ctx, TipoWidget, chave)
+	agenteAtual, canal, err := s.resolverWidgetCanal(ctx, chave)
 	if err != nil {
-		if errors.Is(err, ErrNaoEncontrado) {
-			return nil, apperr.NaoEncontrado("widget_nao_encontrado", "Widget não encontrado.")
-		}
-		return nil, err
-	}
-	if canal.Status != StatusConectado {
-		return nil, apperr.NaoEncontrado("widget_nao_encontrado", "Widget não encontrado.")
-	}
-
-	agenteAtual, err := s.agentes.ObterPorID(ctx, canal.AgenteID)
-	if err != nil {
-		var erroApp *apperr.Error
-		if errors.As(err, &erroApp) && erroApp.Status == http.StatusNotFound {
-			return nil, apperr.NaoEncontrado("widget_nao_encontrado", "Widget não encontrado.")
-		}
-		return nil, err
-	}
-	if agenteAtual.Status != agente.StatusPublicado {
-		return nil, apperr.Novo(http.StatusForbidden, "agente_nao_publicado", "Este agente ainda não foi publicado.")
-	}
-	if err := s.exigirAssinatura(ctx, agenteAtual.ID); err != nil {
 		return nil, err
 	}
 	if s.conversas == nil || s.motor == nil {
@@ -111,4 +90,45 @@ func contatoWidgetValido(contato string) bool {
 		}
 	}
 	return true
+}
+
+// ResolverWidget resolve a chave pública do widget e aplica o gating: o widget
+// precisa existir e estar conectado, o agente precisa estar publicado e com
+// assinatura ativa. Usado pela vitrine/agendamento do cliente (internal/agendamento).
+func (s *Service) ResolverWidget(ctx context.Context, chave string) (*agente.Agente, error) {
+	agenteAtual, _, err := s.resolverWidgetCanal(ctx, chave)
+	return agenteAtual, err
+}
+
+// resolverWidgetCanal devolve o agente e o canal do widget para a chave informada.
+func (s *Service) resolverWidgetCanal(ctx context.Context, chave string) (*agente.Agente, *Canal, error) {
+	chave = strings.TrimSpace(chave)
+	if chave == "" {
+		return nil, nil, apperr.NaoEncontrado("widget_nao_encontrado", "Widget não encontrado.")
+	}
+	canal, err := s.repo.BuscarPorExterno(ctx, TipoWidget, chave)
+	if err != nil {
+		if errors.Is(err, ErrNaoEncontrado) {
+			return nil, nil, apperr.NaoEncontrado("widget_nao_encontrado", "Widget não encontrado.")
+		}
+		return nil, nil, err
+	}
+	if canal.Status != StatusConectado {
+		return nil, nil, apperr.NaoEncontrado("widget_nao_encontrado", "Widget não encontrado.")
+	}
+	agenteAtual, err := s.agentes.ObterPorID(ctx, canal.AgenteID)
+	if err != nil {
+		var erroApp *apperr.Error
+		if errors.As(err, &erroApp) && erroApp.Status == http.StatusNotFound {
+			return nil, nil, apperr.NaoEncontrado("widget_nao_encontrado", "Widget não encontrado.")
+		}
+		return nil, nil, err
+	}
+	if agenteAtual.Status != agente.StatusPublicado {
+		return nil, nil, apperr.Novo(http.StatusForbidden, "agente_nao_publicado", "Este agente ainda não foi publicado.")
+	}
+	if err := s.exigirAssinatura(ctx, agenteAtual.ID); err != nil {
+		return nil, nil, err
+	}
+	return agenteAtual, canal, nil
 }

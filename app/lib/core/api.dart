@@ -201,4 +201,51 @@ class Api {
   Future<void> excluirCanal(String canalId) async {
     await _cliente.delete('/v1/canais/$canalId');
   }
+
+  // -------------------------------------------------------------------------
+  // Experiência do cliente (API pública do widget)
+  // -------------------------------------------------------------------------
+
+  /// Vitrine pública do agente dono da chave do widget.
+  Future<Vitrine> abrirVitrine(String chave) async {
+    final dados = await _cliente.get('/v1/widget/${Uri.encodeComponent(chave)}');
+    return Vitrine.deJson(dados);
+  }
+
+  /// Horários livres para o item na data (AAAA-MM-DD).
+  Future<Disponibilidade> horariosWidget(String chave, String itemId, String data) async {
+    final consulta = Uri(queryParameters: {'item_id': itemId, 'data': data}).query;
+    final dados = await _cliente.get('/v1/widget/${Uri.encodeComponent(chave)}/horarios?$consulta');
+    return Disponibilidade.deJson(dados);
+  }
+
+  /// Marca um horário para o cliente.
+  Future<AgendamentoCliente> agendarWidget(
+    String chave, {
+    required String itemId,
+    required String data,
+    required String horaInicio,
+    required String clienteNome,
+    required String clienteContato,
+    String observacao = '',
+  }) async {
+    final dados = await _cliente.post('/v1/widget/${Uri.encodeComponent(chave)}/agendamentos', {
+      'item_id': itemId,
+      'data': data,
+      'hora_inicio': horaInicio,
+      'cliente_nome': clienteNome,
+      'cliente_contato': clienteContato,
+      'observacao': observacao,
+    });
+    return AgendamentoCliente.deJson(dados);
+  }
+
+  /// Envia uma mensagem do visitante para o agente do widget e devolve a resposta.
+  Future<String> conversarWidget(String chave, String contato, String mensagem) async {
+    final dados = mapaJson(await _cliente.post('/v1/widget/${Uri.encodeComponent(chave)}/mensagens', {
+      'mensagem': mensagem,
+      'contato': contato,
+    }));
+    return textoJson(dados['resposta']);
+  }
 }

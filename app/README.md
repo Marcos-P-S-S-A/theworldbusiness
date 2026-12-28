@@ -1,8 +1,8 @@
 # TheWorldBusiness — App Flutter
 
-Aplicativo do TheWorldBusiness (Android, iOS e web) para o **empresário**: cadastro/login, onboarding da empresa, painel dos agentes e wizard de treinamento em 9 passos. Toda a conversa é com a API Go (`/v1`); o app não fala com o banco nem com o Ollama.
+Aplicativo do TheWorldBusiness (Android, iOS e web): área do **empresário** (cadastro/login, onboarding da empresa, painel dos agentes e wizard de treinamento em 9 passos) e área do **cliente** (catálogo, conversa com o agente e agendamento de horários). Toda a conversa é com a API Go (`/v1`); o app não fala com o banco nem com o Ollama.
 
-## Estado atual (demanda 4.1.1-7)
+## Estado atual (demandas 4.1.1-7 e 4.1.1-8)
 
 - **Autenticação**: cadastro, login, logout, restauração da sessão ao abrir (tokens em `shared_preferences`), renovação automática do access token em 401 (`POST /v1/auth/refresh`) e tratamento do envelope de erro da API (`{"erro": {"codigo", "mensagem", "campos"}}`).
 - **Onboarding**: sem empresa cadastrada, o app abre o formulário "Cadastre sua empresa" (nome, segmento CNAE, UF, municípios).
@@ -17,14 +17,18 @@ Aplicativo do TheWorldBusiness (Android, iOS e web) para o **empresário**: cada
   7. **Contato** — responsável, WhatsApp do responsável e WhatsApp de transferência.
   8. **Teste** — chat simulado com o motor do agente (`POST /v1/agentes/{id}/teste`; mensagem vazia traz a saudação com a lista de preços).
   9. **Ativar** — status/publicação do agente, assinatura (planos mensal e anual pagos por PIX com copia-e-cola, upgrade mensal → anual com crédito, cancelamento e "Atualizar status") e canais (widget do site com chave pública e snippet de incorporação; conectar Meta gera o link de autorização; desconectar canais Meta).
-- **Fora desta entrega** (demandas seguintes): experiência do cliente no app (4.1.1-8), push/deep links (4.1.1-9), analytics/crash reporting (4.1.1-10), builds de loja e submissão (4.1.1-11/12). O cartão recorrente é contratado pelo site (o `payment_token` é gerado pela biblioteca JavaScript da Efí); no app a contratação é por PIX.
+- **Área do cliente (4.1.1-8)** — na tela de login, "Sou cliente — falar com um agente" abre `/cliente`: o cliente cola o link ou o código do convite (a chave pública de 64 caracteres do widget, que pode vir dentro de um link ou do snippet `<script ... data-chave="...">`) e abre `/cliente/:chave`. A tela do cliente tem abas:
+  - **Catálogo** — itens ativos com preço, tipo, duração e link (itens sem duração em minutos/horas não são agendáveis).
+  - **Conversar** — chat com o agente pela API pública do widget (`POST /v1/widget/{chave}/mensagens`), com contato anônimo persistido por chave.
+  - **Agendar** (quando a agenda está aberta e há item agendável) — serviço, próximas datas de funcionamento, horários livres (`GET /v1/widget/{chave}/horarios`), nome e contato; confirmação em `POST /v1/widget/{chave}/agendamentos` com tela "Horário marcado!" e opção de novo agendamento; horário ocupado some da lista e conflitos mostram mensagem amigável. Convite inválido, agente não publicado e assinatura inativa têm mensagens próprias.
+- **Fora desta entrega** (demandas seguintes): push/deep links (4.1.1-9), analytics/crash reporting (4.1.1-10), builds de loja e submissão (4.1.1-11/12). O cartão recorrente é contratado pelo site (o `payment_token` é gerado pela biblioteca JavaScript da Efí); no app a contratação é por PIX.
 
 ## Estrutura
 
 ```
 lib/
 ├── main.dart                 # ProviderScope + MaterialApp.router
-├── rotas.dart                # go_router (/login, /registro, /empresa, /painel, /agentes/:id/wizard)
+├── rotas.dart                # go_router (/login, /registro, /empresa, /painel, /agentes/:id/wizard, /cliente, /cliente/:chave)
 ├── tema.dart                 # tema escuro e cores de status
 ├── core/
 │   ├── modelos.dart          # modelos da API + formatação/parse de reais e datas
@@ -40,6 +44,7 @@ lib/
     ├── empresa/              # empresa_tela.dart (onboarding/edição + FormularioEmpresa)
     ├── painel/               # painel do empresário
     ├── wizard/               # wizard_tela.dart + passo_*.dart (9 passos)
+    ├── cliente/              # entrada por convite + tela do cliente (catálogo, conversa, agendamento)
     └── comuns.dart           # cartões, avisos, chips, confirmação, SnackBar
 test/
 ├── apoio/servidor_fake.dart  # backend falso em memória (MockClient) que responde como a API Go
@@ -47,6 +52,7 @@ test/
 ├── widget_test.dart          # smoke da tela de login
 ├── fluxo_cadastro_login_test.dart
 ├── wizard_test.dart          # wizard completo, validação de regras, painel, upgrade PIX
+├── cliente_test.dart         # fluxo do cliente (convite, catálogo, conversa, agendamento) e API pública
 ├── api_cliente_test.dart     # refresh em 401, erros 422, fluxo de API
 └── modelos_test.dart         # reais, datas, JSON dos modelos
 ```

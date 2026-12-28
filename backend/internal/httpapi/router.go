@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/agendamento"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/agente"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/apperr"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/assinatura"
@@ -28,6 +29,7 @@ type Deps struct {
 	Assinatura  *assinatura.Service
 	Motor       *motor.Service
 	Canais      *canais.Service
+	Agendamento *agendamento.Service
 	FrontendURL string
 }
 
@@ -94,6 +96,11 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("POST /webhooks/meta", s.receberWebhookMeta)
 	mux.HandleFunc("GET /widget.js", s.widgetScript)
 	mux.HandleFunc("POST /v1/widget/{chave}/mensagens", s.conversarWidget)
+
+	// Experiência do cliente no widget/app: vitrine, horários e agendamento.
+	mux.HandleFunc("GET /v1/widget/{chave}", s.abrirVitrineWidget)
+	mux.HandleFunc("GET /v1/widget/{chave}/horarios", s.horariosWidget)
+	mux.HandleFunc("POST /v1/widget/{chave}/agendamentos", s.agendarWidget)
 
 	// Rotas não encontradas respondem em JSON.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

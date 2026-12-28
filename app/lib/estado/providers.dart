@@ -126,3 +126,31 @@ final assinaturaProvider = FutureProvider.family<Assinatura?, String>((ref, agen
 final canaisProvider = FutureProvider.family<List<Canal>, String>((ref, agenteId) {
   return ref.watch(apiProvider).listarCanais(agenteId);
 });
+
+// ---------------------------------------------------------------------------
+// Experiência do cliente (API pública do widget)
+// ---------------------------------------------------------------------------
+
+/// Vitrine pública do agente dono da chave do widget.
+final vitrineProvider = FutureProvider.family<Vitrine, String>((ref, chave) {
+  return ref.watch(apiProvider).abrirVitrine(chave);
+});
+
+/// Consulta de horários livres (chave do widget + item + data AAAA-MM-DD).
+typedef ConsultaHorarios = ({String chave, String itemId, String data});
+
+final disponibilidadeProvider = FutureProvider.family<Disponibilidade, ConsultaHorarios>((ref, consulta) {
+  return ref.watch(apiProvider).horariosWidget(consulta.chave, consulta.itemId, consulta.data);
+});
+
+/// Identificador anônimo do visitante (persistido por chave de widget) usado no chat.
+final contatoClienteProvider = FutureProvider.family<String, String>((ref, chave) async {
+  final armazenamento = ref.watch(armazenamentoProvider);
+  final chaveArmazenamento = 'cliente_contato:$chave';
+  final existente = await armazenamento.ler(chaveArmazenamento);
+  if (existente != null && existente.isNotEmpty) return existente;
+  final agora = DateTime.now();
+  final contato = 'app-${agora.millisecondsSinceEpoch.toRadixString(36)}${agora.microsecond % 1000}';
+  await armazenamento.gravar(chaveArmazenamento, contato);
+  return contato;
+});

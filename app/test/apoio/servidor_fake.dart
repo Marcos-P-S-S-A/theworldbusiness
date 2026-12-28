@@ -14,6 +14,7 @@ class ServidorFake {
   final Map<String, Map<String, dynamic>> assinaturas = {};
   final Map<String, List<Map<String, dynamic>>> pagamentos = {};
   final Map<String, Map<String, dynamic>> canais = {};
+  final List<Map<String, dynamic>> agendamentos = [];
   final List<String> chamadas = [];
 
   String? accessToken;
@@ -270,6 +271,26 @@ class ServidorFake {
       }
     }
     final dados = corpo is Map ? corpo.cast<String, dynamic>() : <String, dynamic>{};
+
+    // ---- Área pública do widget (experiência do cliente) ----
+    if (seg.length >= 3 && seg[0] == 'v1' && seg[1] == 'widget') {
+      final (agente, erroWidget) = _resolverWidget(seg[2]);
+      if (erroWidget != null) return erroWidget;
+      if (seg.length == 3 && metodo == 'GET') {
+        return _json(200, _vitrine(agente!));
+      }
+      if (seg.length == 4 && seg[3] == 'mensagens' && metodo == 'POST') {
+        final mensagem = (dados['mensagem'] ?? '').toString().trim();
+        if (mensagem.isEmpty) return _erro(422, 'validacao', 'Dados inválidos.', {'mensagem': 'Informe a mensagem.'});
+        return _json(200, {'resposta': 'Resposta de ${agente!['nome']} para: $mensagem', 'conversa_id': 'cv-${_proximo()}'});
+      }
+      if (seg.length == 4 && seg[3] == 'horarios' && metodo == 'GET') {
+        return _horariosWidget(agente!, req.url.queryParameters['item_id'] ?? '', req.url.queryParameters['data'] ?? '');
+      }
+      if (seg.length == 4 && seg[3] == 'agendamentos' && metodo == 'POST') {
+        return _agendarWidget(agente!, dados);
+      }
+    }
 
     // ---- Autenticação ----
     if (metodo == 'POST' && caminho == '/v1/auth/registro') {
@@ -637,6 +658,256 @@ class ServidorFake {
     }
 
     return _erro(404, 'rota_nao_encontrada', 'Rota não encontrada.');
+  }
+
+  // -------------------------------------------------------------------------
+  // Experiência do cliente (widget público): vitrine, horários e agendamento
+  // -------------------------------------------------------------------------
+
+  (Map<String, dynamic>?, http.Response?) _resolverWidget(String chave) {
+    final canal = canais.values
+        .where((c) => c['tipo'] == 'widget' && c['identificador_externo'] == chave && c['status'] == 'conectado')
+        .firstOrNull;
+    if (canal == null) return (null, _erro(404, 'widget_nao_encontrado', 'Widget não encontrado.'));
+    final agente = agentes[canal['agente_id']];
+    if (agente == null) return (null, _erro(404, 'widget_nao_encontrado', 'Widget não encontrado.'));
+    if (agente['status'] != 'publicado') return (null, _erro(403, 'agente_nao_publicado', 'Este agente ainda não foi publicado.'));
+    if (!_temAssinaturaAtiva(agente['id'] as String)) {
+      return (null, _erro(402, 'assinatura_inativa', 'É necessário ter uma assinatura ativa para usar este recurso.'));
+    }
+    return (agente, null);
+  }
+
+  String chaveWidgetDoAgente(String agenteId) {
+    return canais.values.firstWhere((c) => c['agente_id'] == agenteId && c['tipo'] == 'widget')['identificador_externo'] as String;
+  }
+
+  /// Publica o agente com uma assinatura mensal ativa (cenário dos testes do cliente).
+  void publicarComAssinatura(String agenteId) {
+    final agora = DateTime.now();
+    final id = 'a-publicada-$agenteId';
+    assinaturas[id] = {
+      'id': id,
+      'agente_id': agenteId,
+      'plano': 'mensal',
+      'status': 'ativa',
+      'inicio_em': _iso(agora),
+      'fim_em': _iso(agora.add(const Duration(days: 30))),
+      'criado_em': _iso(agora),
+    };
+    agentes[agenteId]!['status'] = 'publicado';
+  }
+
+  /// Insere um item de catálogo diretamente (cenário dos testes do cliente).
+  Map<String, dynamic> criarItemTeste({
+    required String agenteId,
+    required String nome,
+    String tipo = 'servico',
+    int precoCentavos = 4500,
+    int? duracao,
+    String duracaoUnidade = 'minuto',
+    String link = '',
+    bool ativo = true,
+  }) {
+    final id = 'it-${_proximo()}';
+    final item = <String, dynamic>{
+      'id': id,
+      'agente_id': agenteId,
+      'nome': nome,
+      'tipo': tipo,
+      'preco_centavos': precoCentavos,
+      'duracao': duracao,
+      'duracao_unidade': duracao == null ? '' : duracaoUnidade,
+      'link': link,
+      'ativo': ativo,
+      'criado_em': _iso(DateTime.now()),
+      'atualizado_em': _iso(DateTime.now()),
+    };
+    itens[id] = item;
+    return item;
+  }
+
+  bool _agendamentoHabilitado(Map<String, dynamic> agente) {
+    final regras = (agente['regras'] as Map).cast<String, dynamic>();
+    final dias = regras['dias_funcionamento'] as List? ?? const [];
+    final horarios = regras['horarios_por_dia'] as Map? ?? const {};
+    return regras['realiza_agendamentos'] == true &&
+        regras['gerencia_agenda'] == true &&
+        dias.isNotEmpty &&
+        horarios.isNotEmpty;
+  }
+
+  Map<String, dynamic> _vitrine(Map<String, dynamic> agente) {
+    final regras = (agente['regras'] as Map).cast<String, dynamic>();
+    final dias = (regras['dias_funcionamento'] as List? ?? const []).map((d) => (d as num).toInt()).toList();
+    final horarios = regras['horarios_por_dia'] is Map ? (regras['horarios_por_dia'] as Map).cast<String, dynamic>() : <String, dynamic>{};
+    final habilitado = _agendamentoHabilitado(agente);
+    final empresa = empresas.values.where((e) => e['id'] == agente['empresa_id']).firstOrNull;
+    final catalogo = itens.values.where((i) => i['agente_id'] == agente['id'] && i['ativo'] != false).map((i) {
+      return {
+        'id': i['id'],
+        'nome': i['nome'],
+        'tipo': i['tipo'],
+        'preco_centavos': i['preco_centavos'],
+        if (i['duracao'] != null) 'duracao': i['duracao'],
+        if ((i['duracao_unidade'] ?? '').toString().isNotEmpty) 'duracao_unidade': i['duracao_unidade'],
+        if ((i['link'] ?? '').toString().isNotEmpty) 'link': i['link'],
+      };
+    }).toList();
+    return {
+      'agente': {'nome': agente['nome'], 'apresentacao': agente['apresentacao']},
+      'empresa': {'nome': empresa?['nome'] ?? ''},
+      'catalogo': catalogo,
+      'agendamento': {
+        'habilitado': habilitado,
+        'dias_funcionamento': habilitado ? dias : <int>[],
+        'horarios_por_dia': habilitado ? horarios : <String, dynamic>{},
+      },
+    };
+  }
+
+  int? _minutosDoHorario(String valor) {
+    if (valor.length != 5 || valor[2] != ':') return null;
+    final hora = int.tryParse(valor.substring(0, 2));
+    final minuto = int.tryParse(valor.substring(3));
+    if (hora == null || minuto == null || hora < 0 || hora > 23 || minuto < 0 || minuto > 59) return null;
+    return hora * 60 + minuto;
+  }
+
+  String _formatarMinutos(int minutos) => '${(minutos ~/ 60).toString().padLeft(2, '0')}:${(minutos % 60).toString().padLeft(2, '0')}';
+
+  int? _duracaoAgendavel(Map<String, dynamic> item) {
+    final duracao = item['duracao'];
+    if (duracao is! num || duracao <= 0) return null;
+    if (item['duracao_unidade'] == 'minuto') return duracao.toInt();
+    if (item['duracao_unidade'] == 'hora') return duracao.toInt() * 60;
+    return null;
+  }
+
+  List<String> _slotsBase(Map<String, dynamic> regras, DateTime diaData, int duracao, DateTime agora) {
+    final resultado = <String>[];
+    if (duracao <= 0) return resultado;
+    final dia = diaData.weekday - 1; // 0 = segunda ... 6 = domingo
+    final dias = (regras['dias_funcionamento'] as List? ?? const []).map((d) => (d as num).toInt()).toList();
+    if (!dias.contains(dia)) return resultado;
+    final horarios = (regras['horarios_por_dia'] as Map? ?? const {}).cast<String, dynamic>();
+    final horario = horarios['$dia'];
+    if (horario is! Map) return resultado;
+    final abertura = _minutosDoHorario((horario['abertura'] ?? '').toString());
+    final fechamento = _minutosDoHorario((horario['fechamento'] ?? '').toString());
+    if (abertura == null || fechamento == null || abertura >= fechamento) return resultado;
+    final iniIntervalo = _minutosDoHorario((horario['intervalo_inicio'] ?? '').toString());
+    final fimIntervalo = _minutosDoHorario((horario['intervalo_fim'] ?? '').toString());
+    final temIntervalo = iniIntervalo != null && fimIntervalo != null && fimIntervalo > iniIntervalo;
+    for (var inicio = abertura; inicio + duracao <= fechamento; inicio += duracao) {
+      final fim = inicio + duracao;
+      if (temIntervalo && inicio < fimIntervalo && fim > iniIntervalo) continue;
+      final slot = DateTime(diaData.year, diaData.month, diaData.day, inicio ~/ 60, inicio % 60);
+      if (!slot.isAfter(agora)) continue;
+      resultado.add(_formatarMinutos(inicio));
+    }
+    return resultado;
+  }
+
+  List<String> _slotsLivres(Map<String, dynamic> agente, DateTime diaData, String data, int duracao, DateTime agora) {
+    final regras = (agente['regras'] as Map).cast<String, dynamic>();
+    final base = _slotsBase(regras, diaData, duracao, agora);
+    if (base.isEmpty) return base;
+    final ocupados = agendamentos.where((a) => a['agente_id'] == agente['id'] && a['data'] == data && a['status'] == 'confirmado').toList();
+    return base.where((hora) {
+      final ini = _minutosDoHorario(hora)!;
+      final fim = ini + duracao;
+      for (final a in ocupados) {
+        final oIni = _minutosDoHorario((a['hora_inicio'] ?? '').toString());
+        final oFim = _minutosDoHorario((a['hora_fim'] ?? '').toString());
+        if (oIni == null || oFim == null || oFim <= oIni) continue;
+        if (ini < oFim && fim > oIni) return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  DateTime? _lerData(String data) {
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(data);
+    if (m == null) return null;
+    return DateTime(int.parse(m.group(1)!), int.parse(m.group(2)!), int.parse(m.group(3)!));
+  }
+
+  Map<String, dynamic>? _itemDoAgente(Map<String, dynamic> agente, String itemId) {
+    return itens.values.where((i) => i['id'] == itemId && i['agente_id'] == agente['id'] && i['ativo'] != false).firstOrNull;
+  }
+
+  http.Response _horariosWidget(Map<String, dynamic> agente, String itemId, String data) {
+    if (!_agendamentoHabilitado(agente)) {
+      return _erro(409, 'agendamento_indisponivel', 'Este agente não está com a agenda aberta para agendamento.');
+    }
+    final item = _itemDoAgente(agente, itemId);
+    if (item == null) return _erro(404, 'item_nao_encontrado', 'Serviço ou produto não encontrado no catálogo do agente.');
+    final duracao = _duracaoAgendavel(item);
+    if (duracao == null) {
+      return _erro(422, 'validacao', 'Dados inválidos.', {'item_id': 'Este item não pode ser agendado (é preciso ter duração em minutos ou horas).'});
+    }
+    final diaData = _lerData(data);
+    if (diaData == null) return _erro(422, 'validacao', 'Dados inválidos.', {'data': 'Informe a data no formato AAAA-MM-DD.'});
+    final horarios = _slotsLivres(agente, diaData, data, duracao, DateTime.now());
+    return _json(200, {'data': data, 'item_id': itemId, 'duracao_minutos': duracao, 'horarios': horarios});
+  }
+
+  http.Response _agendarWidget(Map<String, dynamic> agente, Map<String, dynamic> dados) {
+    if (!_agendamentoHabilitado(agente)) {
+      return _erro(409, 'agendamento_indisponivel', 'Este agente não está com a agenda aberta para agendamento.');
+    }
+    final itemId = (dados['item_id'] ?? '').toString().trim();
+    final item = _itemDoAgente(agente, itemId);
+    if (item == null) return _erro(404, 'item_nao_encontrado', 'Serviço ou produto não encontrado no catálogo do agente.');
+    final duracao = _duracaoAgendavel(item);
+    if (duracao == null) {
+      return _erro(422, 'validacao', 'Dados inválidos.', {'item_id': 'Este item não pode ser agendado (é preciso ter duração em minutos ou horas).'});
+    }
+    final data = (dados['data'] ?? '').toString().trim();
+    final hora = (dados['hora_inicio'] ?? '').toString().trim();
+    final nome = (dados['cliente_nome'] ?? '').toString().trim();
+    final contato = (dados['cliente_contato'] ?? '').toString().trim();
+    final observacao = (dados['observacao'] ?? '').toString().trim();
+    final campos = <String, String>{};
+    DateTime? diaData;
+    if (data.isEmpty) {
+      campos['data'] = 'Informe a data (AAAA-MM-DD).';
+    } else {
+      diaData = _lerData(data);
+      if (diaData == null) campos['data'] = 'Informe a data no formato AAAA-MM-DD.';
+    }
+    if (_minutosDoHorario(hora) == null) campos['hora_inicio'] = 'Informe o horário no formato HH:MM.';
+    if (nome.isEmpty) campos['cliente_nome'] = 'Informe seu nome.';
+    if (contato.isEmpty) campos['cliente_contato'] = 'Informe um contato (WhatsApp ou e-mail).';
+    if (campos.isNotEmpty) return _erro(422, 'validacao', 'Dados inválidos.', campos);
+    final agora = DateTime.now();
+    final hoje = DateTime(agora.year, agora.month, agora.day);
+    if (diaData!.isBefore(hoje)) return _erro(422, 'validacao', 'Dados inválidos.', {'data': 'Escolha uma data a partir de hoje.'});
+    final regras = (agente['regras'] as Map).cast<String, dynamic>();
+    if (!_slotsBase(regras, diaData, duracao, agora).contains(hora)) {
+      return _erro(422, 'validacao', 'Dados inválidos.', {'hora_inicio': 'Horário fora do funcionamento ou incompatível com a duração do serviço.'});
+    }
+    if (!_slotsLivres(agente, diaData, data, duracao, agora).contains(hora)) {
+      return _erro(409, 'horario_indisponivel', 'Este horário não está mais disponível. Escolha outro.');
+    }
+    final inicioMin = _minutosDoHorario(hora)!;
+    final novo = <String, dynamic>{
+      'id': 'agd-${_proximo()}',
+      'agente_id': agente['id'],
+      'item_id': item['id'],
+      'item_nome': item['nome'],
+      'cliente_nome': nome,
+      'cliente_contato': contato,
+      'data': data,
+      'hora_inicio': hora,
+      'hora_fim': _formatarMinutos(inicioMin + duracao),
+      'status': 'confirmado',
+      'observacao': observacao,
+      'criado_em': _iso(agora),
+    };
+    agendamentos.add(novo);
+    return _json(201, novo);
   }
 
   // -------------------------------------------------------------------------

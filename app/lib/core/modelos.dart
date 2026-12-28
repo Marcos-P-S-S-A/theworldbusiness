@@ -640,6 +640,161 @@ class Canal {
 }
 
 // ---------------------------------------------------------------------------
+// Experiência do cliente (vitrine pública do widget)
+// ---------------------------------------------------------------------------
+
+/// Item ativo do catálogo exposto ao cliente na vitrine pública.
+class ItemVitrine {
+  const ItemVitrine({
+    required this.id,
+    required this.nome,
+    required this.tipo,
+    required this.precoCentavos,
+    this.duracao,
+    this.duracaoUnidade = '',
+    this.link = '',
+  });
+
+  final String id;
+  final String nome;
+  final String tipo;
+  final int precoCentavos;
+  final int? duracao;
+  final String duracaoUnidade;
+  final String link;
+
+  /// Pode ser marcado na agenda quando tem duração em minutos ou horas.
+  bool get agendavel =>
+      duracao != null && duracao! > 0 && (duracaoUnidade == 'minuto' || duracaoUnidade == 'hora');
+
+  int? get duracaoMinutos {
+    if (!agendavel) return null;
+    return duracaoUnidade == 'hora' ? duracao! * 60 : duracao;
+  }
+
+  factory ItemVitrine.deJson(dynamic json) {
+    final mapa = mapaJson(json);
+    return ItemVitrine(
+      id: textoJson(mapa['id']),
+      nome: textoJson(mapa['nome']),
+      tipo: textoJson(mapa['tipo']),
+      precoCentavos: inteiroJson(mapa['preco_centavos']) ?? 0,
+      duracao: inteiroJson(mapa['duracao']),
+      duracaoUnidade: textoJson(mapa['duracao_unidade']),
+      link: textoJson(mapa['link']),
+    );
+  }
+}
+
+/// Vitrine pública do agente (retorno de `GET /v1/widget/{chave}`).
+class Vitrine {
+  const Vitrine({
+    required this.agenteNome,
+    required this.agenteApresentacao,
+    required this.empresaNome,
+    required this.catalogo,
+    required this.agendamentoHabilitado,
+    required this.diasFuncionamento,
+    required this.horariosPorDia,
+  });
+
+  final String agenteNome;
+  final String agenteApresentacao;
+  final String empresaNome;
+  final List<ItemVitrine> catalogo;
+  final bool agendamentoHabilitado;
+  final List<int> diasFuncionamento;
+  final Map<String, HorarioDia> horariosPorDia;
+
+  /// Há agenda aberta e ao menos um item agendável.
+  bool get podeAgendar => agendamentoHabilitado && catalogo.any((item) => item.agendavel);
+
+  List<ItemVitrine> get itensAgendaveis => catalogo.where((item) => item.agendavel).toList();
+
+  factory Vitrine.deJson(dynamic json) {
+    final mapa = mapaJson(json);
+    final agenteJson = mapaJson(mapa['agente']);
+    final empresaJson = mapaJson(mapa['empresa']);
+    final agendaJson = mapaJson(mapa['agendamento']);
+    final horarios = <String, HorarioDia>{};
+    mapaJson(agendaJson['horarios_por_dia']).forEach((dia, valor) {
+      horarios[dia] = HorarioDia.deJson(valor);
+    });
+    return Vitrine(
+      agenteNome: textoJson(agenteJson['nome']),
+      agenteApresentacao: textoJson(agenteJson['apresentacao']),
+      empresaNome: textoJson(empresaJson['nome']),
+      catalogo: listaJson(mapa['catalogo']).map(ItemVitrine.deJson).toList(),
+      agendamentoHabilitado: agendaJson['habilitado'] == true,
+      diasFuncionamento: listasInteiros(agendaJson['dias_funcionamento']),
+      horariosPorDia: horarios,
+    );
+  }
+}
+
+/// Horários livres para agendar um item numa data (`GET /v1/widget/{chave}/horarios`).
+class Disponibilidade {
+  const Disponibilidade({
+    required this.data,
+    required this.itemId,
+    required this.duracaoMinutos,
+    required this.horarios,
+  });
+
+  final String data;
+  final String itemId;
+  final int duracaoMinutos;
+  final List<String> horarios;
+
+  factory Disponibilidade.deJson(dynamic json) {
+    final mapa = mapaJson(json);
+    return Disponibilidade(
+      data: textoJson(mapa['data']),
+      itemId: textoJson(mapa['item_id']),
+      duracaoMinutos: inteiroJson(mapa['duracao_minutos']) ?? 0,
+      horarios: listaTextos(mapa['horarios']),
+    );
+  }
+}
+
+/// Agendamento confirmado pelo cliente.
+class AgendamentoCliente {
+  const AgendamentoCliente({
+    required this.id,
+    required this.itemId,
+    required this.itemNome,
+    required this.data,
+    required this.horaInicio,
+    required this.horaFim,
+    required this.status,
+    required this.clienteNome,
+  });
+
+  final String id;
+  final String itemId;
+  final String itemNome;
+  final String data;
+  final String horaInicio;
+  final String horaFim;
+  final String status;
+  final String clienteNome;
+
+  factory AgendamentoCliente.deJson(dynamic json) {
+    final mapa = mapaJson(json);
+    return AgendamentoCliente(
+      id: textoJson(mapa['id']),
+      itemId: textoJson(mapa['item_id']),
+      itemNome: textoJson(mapa['item_nome']),
+      data: textoJson(mapa['data']),
+      horaInicio: textoJson(mapa['hora_inicio']),
+      horaFim: textoJson(mapa['hora_fim']),
+      status: textoJson(mapa['status']),
+      clienteNome: textoJson(mapa['cliente_nome']),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Formatação e conversão de valores
 // ---------------------------------------------------------------------------
 

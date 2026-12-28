@@ -45,6 +45,9 @@ func (s *Store) Conversas() *Conversas { return &Conversas{s} }
 // Canais devolve o repositório de canais (Meta e widget).
 func (s *Store) Canais() *Canais { return &Canais{s} }
 
+// Agendamentos devolve o repositório de agendamentos (agenda do cliente).
+func (s *Store) Agendamentos() *Agendamentos { return &Agendamentos{s} }
+
 // Webhooks devolve o repositório de eventos de webhook (idempotência).
 func (s *Store) Webhooks() *Webhooks { return &Webhooks{s} }
 

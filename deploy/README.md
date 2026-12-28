@@ -52,6 +52,20 @@ curl -i "http://127.0.0.1:8081/webhooks/meta?hub.mode=subscribe&hub.verify_token
 curl -i "http://127.0.0.1:8081/widget.js"
 ```
 
+## Efí Pay (assinatura recorrente: PIX e cartão)
+
+A contratação de assinaturas, o webhook de pagamentos e a manutenção recorrente do `worker` usam as APIs da Efí Pay (PIX e Cobranças/Assinaturas):
+
+1. **Credenciais**: na conta Efí (API → Aplicações), copie `Client-Id` e `Client-Secret` para `EFIPAY_CLIENT_ID` e `EFIPAY_CLIENT_SECRET` e escolha `EFIPAY_AMBIENTE` (`producao` no servidor; `homologacao` em desenvolvimento/testes).
+2. **Certificado mTLS**: a Efí exige o certificado `.p12` da aplicação em todas as chamadas. Converta-o para PEM (`openssl pkcs12 -in cert.p12 -nodes -out cert.pem`; para a chave, `openssl pkcs12 -in cert.p12 -nocerts -nodes -out key.pem`), coloque `efi-cert.pem` e `efi-key.pem` em `deploy/certs/` (fora do Git; montado em `/certs` no `api` e no `worker`) e defina `EFIPAY_CERT_PEM=/certs/efi-cert.pem` e `EFIPAY_KEY_PEM=/certs/efi-key.pem`.
+3. **PIX**: cadastre a chave PIX recebedora em `EFIPAY_PIX_CHAVE` (obrigatória para cobranças PIX; a API cadastra o webhook da chave automaticamente em `PUT /v2/webhook/{chave}`). Cada PIX expira em 1 hora.
+4. **Webhook**: defina um segredo em `EFIPAY_WEBHOOK_TOKEN`. A URL `https://<API_PUBLIC_URL>/webhooks/efipay?token=<EFIPAY_WEBHOOK_TOKEN>` é enviada à Efí como `notification_url` (metadados das assinaturas) e cadastrada como webhook PIX; o token é conferido em tempo constante e o pagamento é sempre reconfirmado no gateway (`GET /v2/cob/{txid}` ou `GET /v1/notification/{token}`).
+5. **Cartão recorrente**: o `payment_token` é gerado no app/web com a biblioteca JavaScript da Efí (`reuse: true`); o backend nunca recebe os dados crus do cartão. A API cria o plano (mensal: intervalo 1 mês, 120 repetições; anual: intervalo 12 meses, 10 repetições) e a assinatura pela rota `one-step`; o cliente envia `payment_token`, dados do pagador (nome, CPF, e-mail, telefone, nascimento) e, opcionalmente, endereço de cobrança.
+6. **Planos**: **mensal** R$ 199,90/mês (`19990` centavos, ciclo de 1 mês); **anual** R$ 149,90/mês pagos pelo ano inteiro (`179880` centavos, ciclo de 12 meses). **Upgrade** mensal → anual: o tempo restante do mês já pago vira crédito proporcional descontado da primeira cobrança do plano anual; o novo ciclo de 12 meses começa na confirmação do pagamento.
+7. **Worker**: a cada 10 minutos o `worker` expira assinaturas vencidas (e suspende o agente publicado pelo gating) e gera a cobrança PIX de renovação das assinaturas que vencem em até 3 dias (o cartão é renovado automaticamente pela Efí). O PIX pendente aparece em `GET /v1/agentes/{id}/assinatura` (`pagamento_pendente`). Pagamento confirmado reativa a assinatura e republica o agente que estava `suspenso`.
+
+Sem `EFIPAY_CLIENT_ID`/`EFIPAY_CLIENT_SECRET` a API e o worker sobem avisando no log; a contratação e o webhook respondem `503 pagamento_nao_configurado` e o worker apenas expira assinaturas vencidas.
+
 ## Segredos no GitHub (Settings → Secrets and variables → Actions)
 
 | Segredo | Uso |

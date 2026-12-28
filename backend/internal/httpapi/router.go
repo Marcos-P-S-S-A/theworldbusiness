@@ -81,6 +81,9 @@ func NewRouter(d Deps) http.Handler {
 	// Assinatura
 	mux.HandleFunc("GET /v1/planos", s.listarPlanos)
 	mux.Handle("GET /v1/agentes/{id}/assinatura", s.autenticado(http.HandlerFunc(s.consultarAssinatura)))
+	mux.Handle("POST /v1/agentes/{id}/assinatura", s.autenticado(http.HandlerFunc(s.criarAssinatura)))
+	mux.Handle("POST /v1/assinaturas/{id}/cancelar", s.autenticado(http.HandlerFunc(s.cancelarAssinatura)))
+	mux.HandleFunc("POST /webhooks/efipay", s.receberWebhookEfipay)
 
 	// Canais Meta e widget do site
 	mux.Handle("GET /v1/agentes/{id}/canais", s.autenticado(http.HandlerFunc(s.listarCanais)))

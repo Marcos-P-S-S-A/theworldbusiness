@@ -76,7 +76,7 @@ O **site institucional** (`www.theworldbusiness.com.br`, CMS atual) permanece in
 ### 4.1 Backend Go (`backend/`)
 
 - **`cmd/api`** — servidor HTTP/JSON, rotas `/v1/*` (autenticadas) e endpoints públicos (`/healthz`, `/readyz`, webhooks, widget).
-- **`cmd/worker`** — processos assíncronos e periódicos: envio de mensagens e retentativas, verificação de assinaturas e gating, cobrança recorrente, limpeza de idempotência, geração de cobranças.
+- **`cmd/worker`** — processos assíncronos e periódicos: manutenção da assinatura recorrente (expiração de assinaturas vencidas e geração da cobrança PIX de renovação, a cada 10 minutos — 4.1.1-6); retentativas de envio Meta e limpeza de idempotência entram nas próximas fases.
 - **`cmd/migrate`** — aplica as migrações SQL versionadas de `backend/migrations/` (embutidas no binário com `//go:embed`) e encerra; roda antes de `api`/`worker` no deploy (`depends_on: service_completed_successfully`).
 
 Decisões de implementação:
@@ -114,10 +114,17 @@ Decisões de implementação:
 
 ### 4.4 Assinatura e faturamento
 
-- **Planos**: `mensal` (R$ 199,90/mês) e `anual` (R$ 149,90/mês, pago pelo ano inteiro). Upgrade a qualquer momento, sem perda do tempo já pago.
-- **Gateway**: Efí Pay (PIX e cartão recorrente) no backend; no app, observância das regras de compra in-app das lojas (Apple/Google).
-- **Assinatura por agente**: publicar/expor o agente exige assinatura ativa; o status é verificado pela API antes de publicar e periodicamente pelo worker. Sem assinatura ativa, o agente não atende.
-- **Webhooks do Efí Pay** atualizam `pagamentos` e `assinaturas` de forma idempotente.
+- **Planos**: `mensal` (R$ 199,90/mês, cobrado mês a mês) e `anual` (R$ 149,90/mês, pago pelo ano inteiro — R$ 1.798,80 por 12 meses). Upgrade mensal → anual a qualquer momento, sem perda do tempo já pago.
+- **Implementado (4.1.1-6)**:
+  - **`internal/pagamento`** — abstração `Gateway` e cliente `ClienteEfi` da Efí Pay: OAuth `client_credentials` com cache de token e mTLS por certificado PEM (`EFIPAY_CERT_PEM`/`EFIPAY_KEY_PEM`); PIX imediato (`PUT /v2/cob/{txid}`, consulta `GET /v2/cob/{txid}`, cadastro do webhook `PUT /v2/webhook/{chave}`); assinatura recorrente no cartão (plano `POST /v1/plan` com cache por processo e assinatura `one-step` em `POST /v1/plan/{id}/subscription/one-step`; cancelamento `PUT /v1/subscription/{id}/cancel`); resolução das notificações (`GET /v1/notification/{token}`). O backend nunca recebe dados crus de cartão: o `payment_token` é gerado no app/web com a biblioteca JavaScript da Efí (`reuse: true`).
+  - **`internal/assinatura`** — ciclo de vida da assinatura e cobrança:
+    - `POST /v1/agentes/{id}/assinatura`: contrata assinatura PIX (devolve `pix.copia_e_cola`, `pix.txid`, `pix.expira_em`; expiração de 1 hora) ou cartão recorrente (com `payment_token`, dados do pagador e endereço opcional; aprovado na hora → assinatura já nasce `ativa`). Repetir a contratação com cobrança pendente válida devolve a mesma cobrança (idempotente). Mesmo plano já ativo → `409 assinatura_ja_ativa`; troca mensal → anual vira **upgrade**: crédito proporcional calculado pelo tempo restante (`crédito = preço_mensal × restante / total do ciclo`, arredondado) descontado da cobrança do plano anual; o novo ciclo de 12 meses começa na confirmação do pagamento. Outras trocas → `409 plano_nao_suportado`.
+    - `POST /v1/assinaturas/{id}/cancelar`: valida posse, cancela a assinatura recorrente no gateway (cartão), invalida cobranças pendentes (`falhou`), marca `cancelada` e suspende o agente publicado (`agentes.status = suspenso`). Assinatura já cancelada/expirada → `409 assinatura_nao_cancelavel`; de outro usuário/inexistente → `404 assinatura_nao_encontrada`.
+    - **Confirmação de pagamento**: PIX pago → `pagamentos.status = pago` (`pago_em` do PIX), `assinatura.status = ativa`, `inicio_em = pago_em` e `fim_em = pago_em + periodicidade` (renovações somam ao `fim_em` vigente quando ainda no futuro). Cartão: a Efí cobra a recorrência e notifica; cobrança local pendente vira `paga` e a assinatura é ativada; cobrança de renovação sem pagamento local gera um `pagamento` tipo `renovacao` e estende o `fim_em`. Pagamento confirmado regulariza o agente que o gating deixou `suspenso` (volta a `publicado`).
+    - **Webhook `POST /webhooks/efipay?token=<EFIPAY_WEBHOOK_TOKEN>`**: token do query conferido em tempo constante (`403 webhook_invalido`); aceita o formulário/JSON `notification=<token>` (API Cobranças) ou `{"pix":[{"txid":...}]}` (API Pix); o pagamento é sempre reconfirmado no gateway. Idempotência em `webhook_eventos` com `origem = "efipay"` (`notif:<token>` ou `pix:<txid>`): eventos já processados viram duplicados; eventos sem efeito (PIX ainda não pago, cobrança desconhecida) não retêm a chave e são reavaliados na próxima entrega; em erro interno o evento é removido e a API responde 500 (ou `502 pagamento_gateway_falhou` se o gateway não responder).
+    - **`worker` (`cmd/worker`)**: a cada 10 minutos executa `Manutencao` — expira assinaturas ativas com `fim_em` vencido (e suspende o agente publicado) e gera a cobrança PIX de renovação (tipo `renovacao`) das assinaturas PIX que vencem em até 3 dias e ainda não têm cobrança pendente; o cartão é renovado automaticamente pela Efí. A próxima cobrança PIX pendente aparece em `GET /v1/agentes/{id}/assinatura` (`pagamento_pendente`).
+  - **Gating**: `agente.Service.Publicar`, `internal/canais` (webhook/widget) e `TemAtiva` consultam a assinatura ativa e vigente (`status = ativa` e `fim_em` no futuro); publicar sem assinatura → `402 assinatura_inativa`; a expiração ou o cancelamento suspende o agente (`suspenso`) e o atendimento fica bloqueado até o pagamento regularizar.
+- **A fazer nas próximas fases**: parcelamento/3DS e 2FA do cartão, estorno automático de PIX pago após cancelamento, avisos de renovação por e-mail/push (app Flutter, 4.1.1-7 a 12) e observância das regras de compra in-app das lojas.
 
 ### 4.5 App Flutter (`app/`)
 
@@ -167,7 +174,8 @@ theworldbusiness/
 │   │   ├── pdftext/              # extração de texto do manual PDF
 │   │   ├── meta/                 # cliente da Graph API (OAuth, contas, webhook, envio)
 │   │   ├── canais/               # canais do agente: Meta, widget do site, cifra, state
-│   │   ├── assinatura/           # planos, assinaturas, gating
+│   │   ├── pagamento/            # gateway Efí Pay (PIX, cartão recorrente, notificações)
+│   │   ├── assinatura/           # planos, assinaturas, cobrança recorrente, gating
 │   │   └── store/                # persistência PostgreSQL (pgx/v5)
 │   └── migrations/               # migrações SQL versionadas (//go:embed)
 ├── app/                          # app Flutter (Android, iOS, web)
@@ -181,7 +189,7 @@ theworldbusiness/
         └── app.yml               # analyze, testes e builds web/APK (Flutter)
 ```
 
-Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor` (determinístico), `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Implementado na demanda 4.1.1-4: `llm`, `pdftext` e, em `motor`, o prompt (`prompt.go`) e o respondedor `LLM` com fallback determinístico. Implementado na demanda 4.1.1-5: `meta` (cliente da Graph API e leitura/assinatura de webhook) e `canais` (OAuth, webhook idempotente, credenciais cifradas, widget e `widget_script.go`), com migração `0003_widget_chaves.sql`. Entram nas demandas seguintes: `internal/pagamento` (4.1.1-6) e os recursos do app Flutter (4.1.1-7 a 12).
+Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor` (determinístico), `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Implementado na demanda 4.1.1-4: `llm`, `pdftext` e, em `motor`, o prompt (`prompt.go`) e o respondedor `LLM` com fallback determinístico. Implementado na demanda 4.1.1-5: `meta` (cliente da Graph API e leitura/assinatura de webhook) e `canais` (OAuth, webhook idempotente, credenciais cifradas, widget e `widget_script.go`), com migração `0003_widget_chaves.sql`. Implementado na demanda 4.1.1-6: `pagamento` (cliente Efí Pay para PIX, cartão recorrente e notificações) e, em `assinatura`, a cobrança recorrente (contratação, upgrade, cancelamento, webhook idempotente e manutenção do worker) com o gating de suspensão do agente. Entram nas demandas seguintes: os recursos do app Flutter (4.1.1-7 a 12) e a base de produção (4.1.1-13).
 
 ---
 
@@ -201,8 +209,8 @@ Todas as tabelas de domínio carregam `id` (UUID) e `criado_em`/`atualizado_em` 
 | `conversas` | `agente_id`, `canal_id`, `contato_externo` | Uma conversa por contato e canal (chave única) |
 | `mensagens` | `conversa_id`, `direcao`, `conteudo`, `status_envio` | `direcao`: `entrada`/`saida`; `status_envio`: `recebida`, `pendente`, `enviada`, `entregue`, `erro`; histórico lido em janela de 40 turnos |
 | `planos` | `codigo` (`mensal`/`anual`), `preco_centavos`, `periodicidade_meses` | Seed: `mensal` 19990/1 (R$ 199,90/mês) e `anual` 179880/12 (R$ 149,90/mês, pago pelo ano inteiro) |
-| `assinaturas` | `agente_id`, `plano`, `status`, `inicio_em`, `fim_em`, `gateway_id` | `status`: `pendente`, `ativa`, `expirada`, `cancelada`; ativa e dentro do prazo libera a publicação |
-| `pagamentos` | `assinatura_id`, `gateway`, `gateway_id`, `tipo`, `valor_centavos`, `status`, `pago_em`, `payload` | Espelho idempotente do gateway (`gateway`, `gateway_id` únicos) |
+| `assinaturas` | `agente_id`, `plano`, `status`, `inicio_em`, `fim_em`, `gateway_id` | `status`: `pendente`, `ativa`, `expirada`, `cancelada`; ativa e dentro do prazo libera a publicação; `gateway_id` guarda a assinatura recorrente no cartão (`subscription_id` da Efí; vazio no PIX) |
+| `pagamentos` | `assinatura_id`, `gateway`, `gateway_id`, `tipo`, `valor_centavos`, `status`, `pago_em`, `payload` | Espelho idempotente do gateway (`gateway`, `gateway_id` únicos); `tipo`: `assinatura` (primeira cobrança), `renovacao` ou `upgrade`; `status`: `pendente`, `pago`, `falhou`, `estornado`; `payload` (JSONB) guarda `forma_pagamento` (`pix`/`cartao`), `plano`, `credito_centavos`, `txid`, `copia_e_cola`, `expira_em`, `assinatura_gateway_id` e `motivo` |
 | `webhook_eventos` | `origem`, `chave`, `payload`, `processado_em` | Idempotência (`origem`, `chave` únicos) |
 
 O runner de migrações mantém também `schema_migrations (versao, aplicada_em)`.
@@ -219,7 +227,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 - `GET /healthz` (vivo) e `GET /readyz` (ping no PostgreSQL) **[feito]**
 - `GET /v1/planos` (planos mensal e anual) **[feito]**
 - `GET /webhooks/meta` (verificação `hub.mode`/`hub.verify_token`/`hub.challenge`) e `POST /webhooks/meta` (eventos; assinatura `X-Hub-Signature-256` e idempotência) **[feito]**
-- `POST /webhooks/efipay` (notificações de pagamento) **[4.1.1-6]**
+- `POST /webhooks/efipay?token=<EFIPAY_WEBHOOK_TOKEN>` (notificações da Efí: `notification=<token>` ou `{"pix":[{"txid":...}]}`; pagamento reconfirmado no gateway e idempotência em `webhook_eventos`) **[feito]**
 - `GET /widget.js` e `POST /v1/widget/{chave}/mensagens` (widget do site: `{"mensagem": "...", "contato": "..."}` → `{"resposta": "...", "conversa_id": "..."}`) **[feito]**
 
 **Autenticação**
@@ -241,8 +249,9 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 - `GET /v1/canais/meta/callback?code=...&state=...` (retorno do OAuth: valida o state assinado, troca o code, descobre e inscreve os canais; devolve `{"agente_id": "...", "canais": [...]}`; state inválido → `400 state_invalido`, `error=access_denied` → `400 oauth_negado`, conflito → `409 canal_em_uso`) **[feito]**
 
 **Assinatura**
-- `GET /v1/planos` **[feito]**; `GET /v1/agentes/{id}/assinatura` (mais recente do agente) **[feito]**
-- `POST /v1/agentes/{id}/assinatura` (cria cobrança); `POST /v1/assinaturas/{id}/cancelar` **[4.1.1-6]**
+- `GET /v1/planos` **[feito]**; `GET /v1/agentes/{id}/assinatura` (mais recente do agente, com `pagamento_pendente` quando houver cobrança PIX/cartão em aberto) **[feito]**
+- `POST /v1/agentes/{id}/assinatura` — corpo `{"plano": "mensal"|"anual", "forma_pagamento": "pix"|"cartao", "payment_token"?, "cliente"?: {nome, cpf, email, telefone, nascimento}, "endereco"?: {rua, numero, bairro, cep, cidade, estado}}`; devolve `{"assinatura", "pagamento", "pix"?: {txid, copia_e_cola, expira_em}}`; cria assinatura, gera a cobrança PIX ou a assinatura recorrente no cartão e trata upgrade mensal → anual com crédito (`201`; `409 assinatura_ja_ativa`/`plano_nao_suportado`; `422 validacao`; `503 pagamento_nao_configurado`; `502 pagamento_gateway_falhou`) **[feito]**
+- `POST /v1/assinaturas/{id}/cancelar` — cancela a assinatura (e a recorrência no cartão), invalida cobranças pendentes e suspende o agente publicado (`200`; `404 assinatura_nao_encontrada`; `409 assinatura_nao_cancelavel`) **[feito]**
 
 **Administração (interno)**
 - `GET /v1/admin/...` — métricas e suporte (evolução posterior)
@@ -266,9 +275,11 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 6. Persiste a mensagem de saída e envia pela Graph API de forma síncrona no processamento do webhook (status `pendente` → `enviada` ou `erro`; a retentativa assíncrona das respostas `erro`/`pendente` entra com o worker) ou devolve ao widget.
 
 **C. Cobrança recorrente e gating**
-- O worker verifica vencimentos, gera a próxima cobrança (Efí Pay) e processa retentativas com idempotência.
-- Falha de pagamento → assinatura `expirada` → gating suspende o atendimento e o status do agente até regularização.
-- Upgrade de plano: novo ciclo calculado sem perda do tempo já pago.
+1. `POST /v1/agentes/{id}/assinatura` cria a assinatura (`pendente`) e a cobrança no gateway: PIX com copia-e-cola (expira em 1 hora) ou cartão recorrente com `payment_token` (aprovado na hora → assinatura já `ativa`). Repetir com cobrança pendente válida devolve a mesma cobrança.
+2. No PIX, a Efí notifica `POST /webhooks/efipay?token=...` quando o pagamento é confirmado; no cartão, a Efí cobra a recorrência e notifica cada cobrança. A API reconfirma no gateway, marca `pagamentos.pago`, ativa/renova a assinatura e regulariza o agente `suspenso` (volta a `publicado`).
+3. O `worker` (a cada 10 minutos) expira assinaturas vencidas — suspende o agente publicado pelo gating — e gera a cobrança PIX de renovação das assinaturas que vencem em até 3 dias (o cartão é renovado automaticamente pela Efí). A cobrança PIX pendente aparece em `GET /v1/agentes/{id}/assinatura` (`pagamento_pendente`).
+4. Upgrade de plano (mensal → anual): crédito proporcional pelo tempo restante descontado da primeira cobrança do plano anual; o novo ciclo de 12 meses começa na confirmação do pagamento e a assinatura recorrente antiga do cartão é cancelada.
+5. Cancelamento: encerra a recorrência no gateway (quando houver), invalida cobranças pendentes, marca `cancelada` e suspende o agente publicado.
 
 ---
 
@@ -280,6 +291,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | Produção | Servidor próprio (Ubuntu 24.04 LTS, Docker + Compose) compartilhado com o Sistema; imagem do backend publicada no GHCR (`ghcr.io/marcos-p-s-s-a/theworldbusiness-backend`); `migrate` roda até concluir (`service_completed_successfully`) antes de `api` e `worker`; `api` em `127.0.0.1:8081` atrás do Nginx; Cloudflare na frente; `worker` sem porta; `db` PostgreSQL 16 com volume próprio e `pg_dump` diário. |
 
 - **Domínio sugerido**: `api.theworldbusiness.com.br` (a confirmar) — o site institucional permanece em `www.theworldbusiness.com.br`.
+- **Efí Pay**: criar a aplicação na conta Efí (credenciais `Client-Id`/`Client-Secret`, chave PIX e certificado mTLS em PEM em `deploy/certs/`, montado em `/certs` no `api` e no `worker`), definir `EFIPAY_AMBIENTE=producao` e `EFIPAY_WEBHOOK_TOKEN` (usado na URL `https://<API_PUBLIC_URL>/webhooks/efipay?token=...`, enviada como `notification_url` das assinaturas e cadastrada como webhook PIX). Passo a passo em `deploy/README.md`. Sem credenciais, `api` e `worker` sobem avisando no log e a contratação/webhook respondem `503 pagamento_nao_configurado`.
 - **Meta**: cadastrar no painel da Meta o webhook `https://<API_PUBLIC_URL>/webhooks/meta` (verify token = `META_WEBHOOK_VERIFY_TOKEN`; campos `messages` e `messaging_postbacks`) e o redirect URI do OAuth `https://<API_PUBLIC_URL>/v1/canais/meta/callback`; preencher `META_APP_ID`, `META_APP_SECRET` e `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`) em `deploy/.env`. Passo a passo em `deploy/README.md`.
 - **Ollama**: já instalado no servidor; o container acessa pelo host via `OLLAMA_URL=http://host.docker.internal:11434` (com `host-gateway` no Compose). Definir `OLLAMA_MODEL` (ex.: `llama3.1:8b`) liga o LLM no motor; vazio = respondedor determinístico. A aquisição/uso da RTX 3060 12 GB no atendimento é a última demanda.
 - **Backups e monitoramento**: `pg_dump` diário com retenção externa; logs JSON no `stdout` coletados pelo Docker; `/healthz` e `/readyz` para monitoramento.
@@ -297,7 +309,11 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | `META_APP_ID`, `META_APP_SECRET` | app da Meta para OAuth, envio pela Graph API e verificação da assinatura do webhook (vazios → `503 meta_nao_configurada`) | api, worker |
 | `META_WEBHOOK_VERIFY_TOKEN` | verify token da verificação `GET /webhooks/meta` (vazio → `403 verificacao_invalida`) | api |
 | `META_GRAPH_VERSION`, `META_GRAPH_URL`, `META_OAUTH_URL` | opcionais: versão da Graph API (`v21.0`) e URLs (`https://graph.facebook.com`, `https://www.facebook.com`) | api, worker |
-| `EFIPAY_*` | credenciais e webhook do Efí Pay | api, worker |
+| `EFIPAY_CLIENT_ID`, `EFIPAY_CLIENT_SECRET` | aplicação Efí Pay (OAuth `client_credentials`) para PIX, assinaturas no cartão e notificações (vazios → `503 pagamento_nao_configurado`) | api, worker |
+| `EFIPAY_AMBIENTE` | `homologacao` (padrão) ou `producao` — define as URLs das APIs Efí | api, worker |
+| `EFIPAY_PIX_CHAVE` | chave PIX que recebe as cobranças (usada em `PUT /v2/cob/{txid}` e no cadastro do webhook PIX) | api, worker |
+| `EFIPAY_WEBHOOK_TOKEN` | segredo do webhook: a Efí chama `API_PUBLIC_URL/webhooks/efipay?token=<EFIPAY_WEBHOOK_TOKEN>`; sem ele o webhook recusa (`403 webhook_invalido`) | api, worker |
+| `EFIPAY_CERT_PEM`, `EFIPAY_KEY_PEM` | caminhos do certificado e da chave PEM para mTLS da Efí (no Compose, `/certs/...` a partir de `deploy/certs/`) | api, worker |
 | `FRONTEND_URL` | CORS e links do app web | api |
 
 ---
@@ -331,7 +347,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | 3. API Go | **Implementado (4.1.1-3)**: `internal/auth` (argon2id, JWT HS256, refresh rotativo), `empresa`, `agente` (regras do wizard, manual PDF), `catalogo` (nome normalizado, limite de 10), `conversa` (janela de 40 turnos), `assinatura` (planos + consulta + gating), `motor` (determinístico), `store` (pgx/v5), migrações embutidas (`0001_init`, `0002_seed_planos`), `cmd/migrate`, rotas `/v1` e testes unitários + integração com PostgreSQL. |
 | 4. Motor com LLM local via Ollama | **Implementado (4.1.1-4)**: `internal/llm` (cliente HTTP do Ollama com timeout/retentativa), `internal/pdftext` (texto do manual PDF), `internal/motor` (prompt com persona/regras/catálogo/manual/histórico, respondedor `LLM`, validação de preços e links e fallback determinístico) e testes (servidor Ollama falso + integração PostgreSQL). |
 | 5. Integrações Meta em Go | **Implementado (4.1.1-5)**: `internal/meta` (cliente da Graph API: OAuth, troca de tokens, descoberta de páginas/Instagram/WhatsApp, inscrição de webhook, envio de mensagens, verificação `X-Hub-Signature-256` e interpretação do payload), `internal/canais` (OAuth com state assinado, credenciais em AES-256-GCM com `TOKEN_ENCRYPTION_KEY`, webhook idempotente por `webhook_eventos`, widget do site `/widget.js` + API pública por chave), migração `0003_widget_chaves`, rotas em `httpapi` e testes unitários + integração PostgreSQL. Retentativa assíncrona no worker fica para a fase do worker. |
-| 6. Assinatura recorrente e gating | Consulta de planos/assinatura e gating de publicação já na 4.1.1-3 (`internal/assinatura`); cobrança recorrente Efí Pay, webhook e ativação em `internal/pagamento` + worker entram na 4.1.1-6. |
+| 6. Assinatura recorrente e gating | **Implementado (4.1.1-6)**: `internal/pagamento` (cliente Efí Pay: OAuth/mTLS, PIX `PUT/GET /v2/cob`, plano e assinatura `one-step` no cartão, cancelamento e notificações), `internal/assinatura` (contratação PIX/cartão, idempotência de cobrança pendente, upgrade mensal → anual com crédito proporcional, cancelamento, webhook `POST /webhooks/efipay` com token secreto + idempotência em `webhook_eventos`, confirmação/renovação e regularização do agente), manutenção no `cmd/worker` (expiração e renovação PIX) e gating de suspensão (`agentes.status = suspenso`). Usa as tabelas `assinaturas` e `pagamentos` já existentes; testes unitários (gateway falso, repositório fake) e integração PostgreSQL com API Efí falsa. |
 | 7–12. App Flutter, push/deep links, analytics, builds de teste e submissão às lojas | `app/` (Flutter) e `app.yml`. |
 | 13. Base de produção | Scripts de carga inicial (empresas, serviços, divisões, estabelecimentos). |
 | 14. Home no CMS e links mortos | Fora do backend (site institucional). |

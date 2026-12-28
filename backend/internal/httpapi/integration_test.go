@@ -213,7 +213,11 @@ func TestAPIComPostgres(t *testing.T) {
 		t.Fatalf("auth.Novo: %v", err)
 	}
 	empresaSvc := empresa.Novo(st.Empresas())
-	assinaturaSvc := assinatura.Novo(st.Assinaturas())
+	assinaturaSvc := assinatura.Novo(assinatura.Dependencias{
+		Repo:       st.Assinaturas(),
+		Pagamentos: st.Assinaturas(),
+		Eventos:    st.Webhooks(),
+	})
 	agenteSvc := agente.Novo(st.Agentes(), empresaSvc, assinaturaSvc)
 	catalogoSvc := catalogo.Novo(st.Catalogo(), agenteSvc)
 	motorSvc := motor.Novo(agenteSvc, catalogoSvc, nil)

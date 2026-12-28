@@ -254,6 +254,21 @@ func (s *Service) Despublicar(ctx context.Context, usuarioID, agenteID string) (
 	return agente, nil
 }
 
+// DefinirStatus altera o status do agente sem checar posse (uso interno do gating de
+// assinatura: suspende o agente inadimplente e o republica após a regularização).
+func (s *Service) DefinirStatus(ctx context.Context, agenteID, status string) error {
+	if status != StatusRascunho && status != StatusPublicado && status != StatusSuspenso {
+		return apperr.ValidacaoCampo("status", "Status de agente inválido.")
+	}
+	if _, err := s.repo.BuscarPorID(ctx, agenteID); err != nil {
+		if errors.Is(err, ErrNaoEncontrado) {
+			return apperr.NaoEncontrado("agente_nao_encontrado", "Agente não encontrado.")
+		}
+		return err
+	}
+	return s.repo.AtualizarStatus(ctx, agenteID, status)
+}
+
 // SalvarManualPDF valida e guarda o PDF de instruções do agente.
 func (s *Service) SalvarManualPDF(ctx context.Context, usuarioID, agenteID, nomeArquivo string, conteudo []byte) error {
 	agente, err := s.obterDoUsuario(ctx, usuarioID, agenteID)

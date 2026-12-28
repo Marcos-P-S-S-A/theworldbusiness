@@ -28,6 +28,13 @@ type Config struct {
 	MetaOAuthURL           string
 	JWTSecret              string
 	TokenEncryptionKey     string
+	EfiClientID            string
+	EfiClientSecret        string
+	EfiWebhookToken        string
+	EfiAmbiente            string
+	EfiPixChave            string
+	EfiCertPEM             string
+	EfiKeyPEM              string
 }
 
 // Load lê as variáveis de ambiente e aplica os padrões de desenvolvimento.
@@ -48,6 +55,13 @@ func Load() Config {
 		MetaOAuthURL:           env("META_OAUTH_URL", "https://www.facebook.com"),
 		JWTSecret:              env("JWT_SECRET", ""),
 		TokenEncryptionKey:     env("TOKEN_ENCRYPTION_KEY", ""),
+		EfiClientID:            env("EFIPAY_CLIENT_ID", ""),
+		EfiClientSecret:        env("EFIPAY_CLIENT_SECRET", ""),
+		EfiWebhookToken:        env("EFIPAY_WEBHOOK_TOKEN", ""),
+		EfiAmbiente:            env("EFIPAY_AMBIENTE", "homologacao"),
+		EfiPixChave:            env("EFIPAY_PIX_CHAVE", ""),
+		EfiCertPEM:             env("EFIPAY_CERT_PEM", ""),
+		EfiKeyPEM:              env("EFIPAY_KEY_PEM", ""),
 	}
 }
 

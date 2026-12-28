@@ -8,8 +8,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/llm"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/meta"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/motor"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/pagamento"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/store"
 )
 
@@ -66,8 +69,66 @@ func main() {
 		os.Exit(1)
 	}
 	empresaSvc := empresa.Novo(st.Empresas())
-	assinaturaSvc := assinatura.Novo(st.Assinaturas())
-	agenteSvc := agente.Novo(st.Agentes(), empresaSvc, assinaturaSvc)
+
+	// Pagamento: Efí Pay (PIX e cartão recorrente). O webhook leva o token secreto
+	// (EFIPAY_WEBHOOK_TOKEN) na URL para autenticar as notificações recebidas.
+	webhookEfi := ""
+	if cfg.APIPublicURL != "" && cfg.EfiWebhookToken != "" {
+		webhookEfi = cfg.APIPublicURL + "/webhooks/efipay?token=" + url.QueryEscape(cfg.EfiWebhookToken)
+	}
+	gatewayEfi, err := pagamento.NovoEfi(pagamento.OpcoesEfi{
+		ClientID:     cfg.EfiClientID,
+		ClientSecret: cfg.EfiClientSecret,
+		Ambiente:     cfg.EfiAmbiente,
+		CertPEM:      cfg.EfiCertPEM,
+		KeyPEM:       cfg.EfiKeyPEM,
+		PixChave:     cfg.EfiPixChave,
+		WebhookURL:   webhookEfi,
+	})
+	if err != nil {
+		logger.Error("falha ao configurar gateway Efí Pay", "err", err)
+		os.Exit(1)
+	}
+	if !gatewayEfi.Configurado() {
+		logger.Warn("pagamento Efí Pay não configurado (EFIPAY_CLIENT_ID/EFIPAY_CLIENT_SECRET); contratação e webhook respondem 503")
+	} else {
+		if strings.EqualFold(cfg.EfiAmbiente, "producao") && (cfg.EfiCertPEM == "" || cfg.EfiKeyPEM == "") {
+			logger.Warn("EFIPAY_AMBIENTE=producao sem certificado mTLS (EFIPAY_CERT_PEM/EFIPAY_KEY_PEM); a Efí deve recusar as chamadas")
+		}
+		if cfg.EfiWebhookToken == "" {
+			logger.Warn("EFIPAY_WEBHOOK_TOKEN não definido; o webhook /webhooks/efipay vai recusar notificações")
+		}
+		if cfg.EfiPixChave == "" {
+			logger.Warn("EFIPAY_PIX_CHAVE não definida; as cobranças PIX serão criadas sem chave")
+		}
+	}
+	var agenteSvc *agente.Service
+	assinaturaSvc := assinatura.Novo(assinatura.Dependencias{
+		Repo:       st.Assinaturas(),
+		Pagamentos: st.Assinaturas(),
+		Eventos:    st.Webhooks(),
+		Gateway:    gatewayEfi,
+		ObterAgente: func(ctx context.Context, usuarioID, agenteID string) (*assinatura.AgenteResumo, error) {
+			a, err := agenteSvc.Obter(ctx, usuarioID, agenteID)
+			if err != nil {
+				return nil, err
+			}
+			return &assinatura.AgenteResumo{ID: a.ID, Status: a.Status}, nil
+		},
+		ObterAgentePorID: func(ctx context.Context, agenteID string) (*assinatura.AgenteResumo, error) {
+			a, err := agenteSvc.ObterPorID(ctx, agenteID)
+			if err != nil {
+				return nil, err
+			}
+			return &assinatura.AgenteResumo{ID: a.ID, Status: a.Status}, nil
+		},
+		DefinirStatusAgente: func(ctx context.Context, agenteID, status string) error {
+			return agenteSvc.DefinirStatus(ctx, agenteID, status)
+		},
+		WebhookToken: cfg.EfiWebhookToken,
+		Logger:       logger,
+	})
+	agenteSvc = agente.Novo(st.Agentes(), empresaSvc, assinaturaSvc)
 	catalogoSvc := catalogo.Novo(st.Catalogo(), agenteSvc)
 
 	// Motor: LLM local via Ollama quando OLLAMA_MODEL está definido; senão (ou em falha) determinístico.

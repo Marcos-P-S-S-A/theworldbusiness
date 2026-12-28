@@ -12,6 +12,7 @@ abstract final class Eventos {
   static const login = 'login';
   static const cadastro = 'sign_up';
   static const logout = 'logout';
+  static const excluirConta = 'excluir_conta';
   static const criarAgente = 'criar_agente';
   static const salvarAgente = 'salvar_agente';
   static const excluirAgente = 'excluir_agente';

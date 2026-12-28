@@ -116,6 +116,17 @@ class SessaoController extends Notifier<EstadoSessao> {
     await telemetria.registrarEvento(Eventos.logout);
     await telemetria.definirUsuario(null);
   }
+
+  /// Exclui a conta do usuário logado (a API exige a senha atual e cancela antes as
+  /// assinaturas recorrentes). Em caso de erro do servidor a sessão continua ativa.
+  Future<void> excluirConta(String senha) async {
+    await ref.read(apiProvider).excluirConta(senha);
+    if (_descartado) return;
+    state = const EstadoSessao(inicializando: false);
+    final telemetria = ref.read(telemetriaProvider);
+    await telemetria.registrarEvento(Eventos.excluirConta);
+    await telemetria.definirUsuario(null);
+  }
 }
 
 final sessaoProvider = NotifierProvider<SessaoController, EstadoSessao>(SessaoController.new);

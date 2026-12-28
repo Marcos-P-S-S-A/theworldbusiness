@@ -54,6 +54,9 @@ func (s *Store) Dispositivos() *Dispositivos { return &Dispositivos{s} }
 // Webhooks devolve o repositório de eventos de webhook (idempotência).
 func (s *Store) Webhooks() *Webhooks { return &Webhooks{s} }
 
+// Contas devolve o repositório de contas (exclusão da conta do usuário).
+func (s *Store) Contas() *Contas { return &Contas{s} }
+
 func violacaoUnica(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"

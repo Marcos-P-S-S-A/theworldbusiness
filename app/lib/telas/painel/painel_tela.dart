@@ -122,6 +122,19 @@ class _PainelTelaState extends ConsumerState<PainelTela> {
     if (mounted) context.go('/login');
   }
 
+  Future<void> _excluirConta() async {
+    final excluida = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _DialogoExcluirConta(),
+    );
+    if (excluida != true || !mounted) return;
+    final mensageiro = ScaffoldMessenger.of(context);
+    context.go('/login');
+    mensageiro.showSnackBar(
+      const SnackBar(content: Text('Conta excluída.'), behavior: SnackBarBehavior.floating),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final sessao = ref.watch(sessaoProvider);
@@ -249,6 +262,16 @@ class _PainelTelaState extends ConsumerState<PainelTela> {
                 return lista.map(_cartaoAgente).toList();
               },
             ),
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton.icon(
+                key: const Key('painel-excluir-conta'),
+                onPressed: _excluirConta,
+                icon: const Icon(Icons.delete_forever_outlined, size: 18),
+                label: const Text('Excluir minha conta'),
+                style: TextButton.styleFrom(foregroundColor: corPerigo),
+              ),
+            ),
           ],
         ),
       ),
@@ -313,6 +336,106 @@ class _PainelTelaState extends ConsumerState<PainelTela> {
                 ],
               ),
       ),
+    );
+  }
+}
+
+/// Diálogo de exclusão da conta: explica o que será apagado e pede a senha atual.
+/// Devolve `true` quando o servidor confirma a exclusão.
+class _DialogoExcluirConta extends ConsumerStatefulWidget {
+  const _DialogoExcluirConta();
+
+  @override
+  ConsumerState<_DialogoExcluirConta> createState() => _DialogoExcluirContaState();
+}
+
+class _DialogoExcluirContaState extends ConsumerState<_DialogoExcluirConta> {
+  final _senha = TextEditingController();
+  bool _enviando = false;
+  String? _erro;
+
+  @override
+  void dispose() {
+    _senha.dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirmar() async {
+    if (_enviando) return;
+    final senha = _senha.text;
+    if (senha.trim().isEmpty) {
+      setState(() => _erro = 'Informe sua senha para confirmar a exclusão.');
+      return;
+    }
+    setState(() {
+      _enviando = true;
+      _erro = null;
+    });
+    try {
+      await ref.read(sessaoProvider.notifier).excluirConta(senha);
+      if (mounted) Navigator.of(context).pop(true);
+    } on ApiException catch (erro) {
+      if (mounted) {
+        setState(() {
+          _erro = erro.campos['senha'] ?? erro.mensagemAmigavel;
+          _enviando = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _erro = 'Não foi possível excluir a conta. Tente novamente.';
+          _enviando = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Excluir minha conta'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Esta ação é permanente. Serão apagados sua empresa, agentes, catálogo, canais, '
+              'conversas, agendamentos, assinaturas e notificações. Assinaturas recorrentes são '
+              'canceladas. Não é possível desfazer.',
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('excluir-conta-senha'),
+              controller: _senha,
+              obscureText: true,
+              autofocus: true,
+              enabled: !_enviando,
+              decoration: InputDecoration(
+                labelText: 'Sua senha atual',
+                errorText: _erro,
+              ),
+              onSubmitted: (_) => _confirmar(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('excluir-conta-cancelar'),
+          onPressed: _enviando ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          key: const Key('excluir-conta-confirmar'),
+          style: FilledButton.styleFrom(backgroundColor: corPerigo),
+          onPressed: _enviando ? null : _confirmar,
+          child: _enviando
+              ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('Excluir conta'),
+        ),
+      ],
     );
   }
 }

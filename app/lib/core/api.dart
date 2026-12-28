@@ -61,6 +61,14 @@ class Api {
     usuarioAtual = null;
   }
 
+  /// Exclui definitivamente a conta do usuário logado (exige a senha atual).
+  /// O servidor cancela assinaturas recorrentes e apaga todos os dados; a sessão local é encerrada.
+  Future<void> excluirConta(String senha) async {
+    await _cliente.delete('/v1/me', {'senha': senha});
+    await _cliente.limparTokens();
+    usuarioAtual = null;
+  }
+
   // -------------------------------------------------------------------------
   // Empresa
   // -------------------------------------------------------------------------

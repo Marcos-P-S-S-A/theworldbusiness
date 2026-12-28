@@ -25,6 +25,7 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/canais"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/catalogo"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/config"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/conta"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/conversa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/empresa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/httpapi"
@@ -235,6 +236,10 @@ func main() {
 		},
 	})
 
+	// Conta: exclusão definitiva do usuário (LGPD/lojas); cancela antes as assinaturas
+	// recorrentes no gateway, quando houver.
+	contaSvc := conta.Novo(conta.Dependencias{Repo: st.Contas(), Gateway: gatewayEfi, Logger: logger})
+
 	handler := httpapi.NewRouter(httpapi.Deps{
 		Logger:      logger,
 		Ready:       st.Ping,
@@ -247,6 +252,7 @@ func main() {
 		Canais:      canaisSvc,
 		Agendamento: agendamentoSvc,
 		Push:        pushSvc,
+		Conta:       contaSvc,
 		FrontendURL: cfg.FrontendURL,
 	})
 

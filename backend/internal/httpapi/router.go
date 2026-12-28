@@ -14,6 +14,7 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/auth"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/canais"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/catalogo"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/conta"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/empresa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/motor"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/push"
@@ -32,6 +33,7 @@ type Deps struct {
 	Canais      *canais.Service
 	Agendamento *agendamento.Service
 	Push        *push.Service
+	Conta       *conta.Service
 	FrontendURL string
 }
 
@@ -59,6 +61,7 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
 	mux.HandleFunc("POST /v1/auth/logout", s.logout)
 	mux.Handle("GET /v1/me", s.autenticado(http.HandlerFunc(s.me)))
+	mux.Handle("DELETE /v1/me", s.autenticado(http.HandlerFunc(s.excluirConta))) // exclusão da conta (senha no corpo)
 
 	// Empresa
 	mux.Handle("GET /v1/empresa", s.autenticado(http.HandlerFunc(s.obterEmpresa)))

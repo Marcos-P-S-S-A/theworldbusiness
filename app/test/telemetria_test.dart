@@ -169,6 +169,7 @@ void main() {
       Eventos.login,
       Eventos.cadastro,
       Eventos.logout,
+      Eventos.excluirConta,
       Eventos.criarAgente,
       Eventos.salvarAgente,
       Eventos.excluirAgente,

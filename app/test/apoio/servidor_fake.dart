@@ -75,6 +75,33 @@ class ServidorFake {
         'papel': u['papel'],
       };
 
+  /// Apaga o usuário e tudo o que pertence a ele (como a exclusão em cascata do banco).
+  void _excluirDadosDoUsuario(String usuarioId) {
+    final empresa = empresas.remove(usuarioId);
+    if (empresa != null) {
+      final idsAgentes = agentes.values
+          .where((a) => a['empresa_id'] == empresa['id'])
+          .map((a) => a['id'] as String)
+          .toList();
+      for (final agenteId in idsAgentes) {
+        agentes.remove(agenteId);
+        itens.removeWhere((_, item) => item['agente_id'] == agenteId);
+        canais.removeWhere((_, canal) => canal['agente_id'] == agenteId);
+        final idsAssinaturas = assinaturas.values
+            .where((a) => a['agente_id'] == agenteId)
+            .map((a) => a['id'] as String)
+            .toList();
+        for (final id in idsAssinaturas) {
+          assinaturas.remove(id);
+          pagamentos.remove(id);
+        }
+        agendamentos.removeWhere((a) => a['agente_id'] == agenteId);
+      }
+    }
+    dispositivos.removeWhere((d) => d['usuario_id'] == usuarioId);
+    usuarios.removeWhere((_, u) => u['id'] == usuarioId);
+  }
+
   Map<String, dynamic> _sessao(Map<String, dynamic> u) {
     final n = _proximo();
     accessToken = 'access-$n';
@@ -350,6 +377,20 @@ class ServidorFake {
 
     if (metodo == 'GET' && caminho == '/v1/me') {
       return _json(200, _usuarioPublico(usuario));
+    }
+    if (metodo == 'DELETE' && caminho == '/v1/me') {
+      final senha = (dados['senha'] ?? '').toString();
+      if (senha.trim().isEmpty) {
+        return _erro(422, 'validacao', 'Dados inválidos.', {'senha': 'Informe sua senha para confirmar a exclusão.'});
+      }
+      if (usuario['senha'] != senha) {
+        return _erro(403, 'senha_invalida', 'Senha incorreta.');
+      }
+      _excluirDadosDoUsuario(usuario['id'] as String);
+      accessToken = null;
+      refreshToken = null;
+      usuarioAtualId = null;
+      return _semConteudo();
     }
 
     // ---- Dispositivos de push ----

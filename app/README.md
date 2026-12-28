@@ -2,7 +2,7 @@
 
 Aplicativo do TheWorldBusiness (Android, iOS e web): área do **empresário** (cadastro/login, onboarding da empresa, painel dos agentes e wizard de treinamento em 9 passos) e área do **cliente** (catálogo, conversa com o agente e agendamento de horários). Toda a conversa é com a API Go (`/v1`); o app não fala com o banco nem com o Ollama.
 
-## Estado atual (demandas 4.1.1-7 a 4.1.1-10)
+## Estado atual (demandas 4.1.1-7 a 4.1.1-12)
 
 - **Autenticação**: cadastro, login, logout, restauração da sessão ao abrir (tokens em `shared_preferences`), renovação automática do access token em 401 (`POST /v1/auth/refresh`) e tratamento do envelope de erro da API (`{"erro": {"codigo", "mensagem", "campos"}}`).
 - **Onboarding**: sem empresa cadastrada, o app abre o formulário "Cadastre sua empresa" (nome, segmento CNAE, UF, municípios).
@@ -29,7 +29,8 @@ Aplicativo do TheWorldBusiness (Android, iOS e web): área do **empresário** (c
   - **Telemetria** — `core/telemetria.dart` (`Telemetria` e `TelemetriaFirebase`): eventos de negócio no **Firebase Analytics/GA4** (`login`, `sign_up`, `logout`, `criar_agente`, `salvar_agente` com a etapa, `excluir_agente`, `publicar_agente`/`despublicar_agente` em painel/ativar, `salvar_item_catalogo`, `mensagem_teste`, `iniciar_assinatura` com plano/tipo, `cancelar_assinatura`, `conectar_meta`, `abrir_cliente` por convite/direto, `mensagem_cliente`, `agendar_horario` com a duração, `deep_link_aberto`, `notificacao_aberta`), `screen_view` a cada rota nomeada (observador do `go_router`), id interno do usuário associado na sessão e limpo no logout, e erros no **Crashlytics** (`recordError`; no web, onde não há Crashlytics, vira o evento `erro_app`). Erros não tratados do Flutter, assíncronos e da zona raiz são capturados em `main`. Tudo é no-op seguro sem Firebase e nunca derruba o app.
   - **Testes** — `test/telemetria_test.dart`: eventos de login/logout e usuário, painel/wizard, cliente via deep link, telas registradas, catálogo de eventos, `limparParametros`, no-op sem Firebase e captura de erros assíncronos.
 - **Builds de teste (4.1.1-11)**: assinatura de release Android no `android/app/build.gradle.kts`, nome do app "TheWorldBusiness" no Android/iOS e workflow `release.yml` (AAB/APK, IPA e envio à faixa interna do Google Play/TestFlight).
-- **Fora desta entrega** (demandas seguintes): ficha do app, privacidade e submissão à App Store/Google Play (4.1.1-12). O cartão recorrente é contratado pelo site (o `payment_token` é gerado pela biblioteca JavaScript da Efí); no app a contratação é por PIX.
+- **Exclusão de conta (4.1.1-12)**: no fim do painel, "Excluir minha conta" abre um diálogo que explica o que será apagado e pede a senha atual (`DELETE /v1/me`); senha errada mostra a mensagem da API no próprio diálogo. Com a senha correta o servidor cancela assinaturas recorrentes e apaga conta, empresa, agentes, catálogo, canais, conversas, agendamentos, assinaturas e dispositivos; o app limpa os tokens, volta ao login com o aviso "Conta excluída." e registra o evento `excluir_conta` na telemetria.
+- **Material das lojas (4.1.1-12)** — [`lojas/`](lojas/README.md): fichas da Google Play e da App Store, Política de Privacidade, Termos de Uso e página de exclusão de conta (`.md` e `.html` prontos para publicar), com checklist de submissão e riscos. O cartão recorrente é contratado pelo site (o `payment_token` é gerado pela biblioteca JavaScript da Efí); no app a contratação é por PIX.
 
 ## Estrutura
 
@@ -55,7 +56,7 @@ lib/
     ├── portao_tela.dart      # decide login / empresa / painel
     ├── auth/                 # login e registro
     ├── empresa/              # empresa_tela.dart (onboarding/edição + FormularioEmpresa)
-    ├── painel/               # painel do empresário
+    ├── painel/               # painel do empresário (inclui "Excluir minha conta")
     ├── wizard/               # wizard_tela.dart + passo_*.dart (9 passos)
     ├── cliente/              # entrada por convite + tela do cliente (catálogo, conversa, agendamento)
     └── comuns.dart           # cartões, avisos, chips, confirmação, SnackBar
@@ -69,6 +70,7 @@ test/
 ├── wizard_test.dart          # wizard completo, validação de regras, painel, upgrade PIX
 ├── cliente_test.dart         # fluxo do cliente (convite, catálogo, conversa, agendamento) e API pública
 ├── push_links_test.dart      # deep links (abertos e inicial) e push (token, aviso, navegação)
+├── conta_test.dart           # excluir conta (diálogo, senha, cascata no servidor falso, API, telemetria)
 ├── telemetria_test.dart      # eventos, telas, usuário, crash reporting e no-op sem Firebase
 ├── api_cliente_test.dart     # refresh em 401, erros 422, fluxo de API
 └── modelos_test.dart         # reais, datas, JSON dos modelos

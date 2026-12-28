@@ -73,10 +73,12 @@ App:
 ```sh
 cd app
 flutter pub get
-flutter run             # escolha o dispositivo (Chrome, Android, iOS)
+flutter run --dart-define=API_BASE_URL=http://localhost:8080   # escolha o dispositivo (Chrome, Android, iOS)
 flutter analyze
 flutter test
 ```
+
+O app (demanda 4.1.1-7) já tem cadastro/login, onboarding da empresa, painel do empresário e o wizard de treinamento em 9 passos (negócio, agente, atendimento, vendas, catálogo, instruções com manual PDF, contato, teste e ativar com assinatura PIX + canais Meta/widget). Detalhes em [`app/README.md`](app/README.md). Os testes usam um servidor falso (`MockClient`) e não precisam do backend.
 
 O `cmd/api` expõe `GET /healthz` e `GET /readyz` para monitoramento.
 
@@ -126,7 +128,8 @@ As demandas seguem o *Planejamento Estratégico — The World Business* (seção
 - [x] 4.1.1-4 — Motor de conversa com LLM local via Ollama (`internal/llm` com timeout/retentativa, prompt com persona/regras/catálogo/manual PDF (`internal/pdftext`)/histórico, validação de preços e links, fallback determinístico e testes unitários + integração com PostgreSQL)
 - [x] 4.1.1-5 — Integrações Meta em Go (`internal/meta` com OAuth Graph API, troca de tokens, descoberta/inscrição de páginas, Instagram e WhatsApp, envio de mensagens e verificação `X-Hub-Signature-256`; `internal/canais` com credenciais cifradas em AES-256-GCM, state assinado do OAuth, webhook idempotente por `webhook_eventos` respondendo pelo motor, canais por agente e widget do site `/widget.js` + API pública; migração `0003_widget_chaves`; testes unitários e integração PostgreSQL com Graph API falsa)
 - [x] 4.1.1-6 — Assinatura recorrente e gating (Efí Pay: PIX e cartão recorrente via `internal/pagamento`; contratação, upgrade mensal → anual com crédito proporcional, cancelamento, webhook idempotente com reconfirmação no gateway, manutenção no `worker` com expiração e renovação PIX e suspensão/regularização do agente; testes unitários e integração PostgreSQL com API Efí falsa)
-- [ ] 4.1.1-7 a 12 — App Flutter, push/deep links, analytics, builds de teste e lojas
+- [x] 4.1.1-7 — App Flutter do empresário (`app/`): cadastro/login com renovação automática de token, onboarding da empresa, painel dos agentes e wizard de treinamento em 9 passos (regras, catálogo, manual PDF, teste com o motor, ativação com PIX/upgrade/cancelamento e canais/widget), com testes de widget e de API usando um servidor falso
+- [ ] 4.1.1-8 a 12 — Experiência do cliente no app, push/deep links, analytics, builds de teste e lojas
 - [ ] 4.1.1-13 — Base de produção
 - [ ] 4.1.1-14 — Home no CMS e links mortos
 - [ ] Demanda final — Comprar e instalar a RTX 3060 12 GB e subir o Ollama

@@ -103,6 +103,43 @@ O backend registra os aparelhos/navegadores do usuário logado (`POST /v1/dispos
 
 Sem esses segredos o job `deploy` apenas registra um aviso e **não falha** — o CI continua validando e publicando a imagem.
 
+## Builds de teste (TestFlight e Google Play) — 4.1.1-11
+
+O workflow **Release (TestFlight e Google Play)** (`.github/workflows/release.yml`) gera os builds de distribuição do app e, quando as credenciais existem, publica na **faixa interna do Google Play** e no **TestFlight**. Ele roda em tags `v*` (`git tag v1.0.0 && git push origin v1.0.0`) ou manualmente (Actions → *Release (TestFlight e Google Play)* → *Run workflow*, com versão/número do build opcionais e opção de desmarcar o envio a cada loja).
+
+- **Sem credenciais** o workflow continua útil: o Android gera `app-release.aab` + `app-release.apk` (AAB assinado com a chave de debug, só para validação — o Google Play recusa) e o iOS compila `Runner.app` sem assinatura; ambos ficam como artefatos e o envio à loja é apenas avisado. O `app.yml` também roda `flutter build appbundle --release` em cada push.
+- **Versão**: `--build-name` vem da tag (`v1.2.3` → `1.2.3`), do campo `build_name` ou do `pubspec.yaml`; `--build-number` (versionCode/CFBundleVersion) é o campo `build_number` ou o número da execução do workflow (`GITHUB_RUN_NUMBER`), sempre crescente — para o Google Play cada envio precisa de um `versionCode` maior que o anterior.
+- **API e Firebase no build**: o workflow passa `--dart-define=API_BASE_URL` (variável `API_BASE_URL`; padrão `https://api.theworldbusiness.com.br`) e as variáveis `FIREBASE_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_PROJECT_ID`, `FIREBASE_MEASUREMENT_ID` e `FIREBASE_STORAGE_BUCKET`, quando cadastradas em *Settings → Secrets and variables → Actions → Variables*.
+
+### Android — keystore e Google Play
+
+1. Gere uma vez a chave de upload (guarde o `.jks` e as senhas em cofre; sem ela não é possível publicar atualizações do mesmo app):
+   ```sh
+   keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+   base64 -w0 upload-keystore.jks > upload-keystore.jks.b64
+   ```
+   Para builds locais assinados, crie `app/android/key.properties` (fora do Git):
+   ```properties
+   storeFile=/caminho/absoluto/upload-keystore.jks
+   storePassword=...
+   keyAlias=upload
+   keyPassword=...
+   ```
+   (o `app/android/app/build.gradle.kts` também aceita as variáveis `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`; sem elas o release sai assinado em debug). A impressão digital SHA-256 dessa chave (`keytool -list -v -keystore upload-keystore.jks -alias upload`) é a que vai no `assetlinks.json` dos App Links (ver seção de push e deep links).
+2. Segredos no GitHub: `ANDROID_KEYSTORE_BASE64` (conteúdo do `.b64`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`.
+3. Google Play Console → *Setup → API access*: crie/associe um projeto no Google Cloud, uma **conta de serviço** com acesso de release ao app e baixe o JSON. Guarde o conteúdo em `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`. O primeiro AAB precisa ser enviado manualmente pelo Console para criar o app (`br.com.theworldbusiness`); depois o workflow envia o AAB à faixa **internal** (`status: completed`, via `r0adkll/upload-google-play`).
+4. Cadastre os e-mails dos testadores em *Testing → Internal testing → Testers* para distribuir a faixa interna.
+
+### iOS — certificado, perfil e TestFlight
+
+1. No Apple Developer (equipe `IOS_TEAM_ID`): crie o App ID `br.com.theworldbusiness` e o app no App Store Connect; gere um certificado **Apple Distribution** (exporte `.p12` com senha) e um **provisioning profile App Store** para o bundle id.
+2. Segredos: `IOS_CERTIFICATE_BASE64` (`.p12` em base64), `IOS_CERTIFICATE_PASSWORD`, `IOS_PROVISIONING_PROFILE_BASE64` (`.mobileprovision` em base64) e `IOS_TEAM_ID`.
+3. App Store Connect → *Users and Access → Integrations → App Store Connect API*: gere uma chave (função *App Manager* ou *Admin*) e guarde `APPSTORE_KEY_ID`, `APPSTORE_ISSUER_ID` e o conteúdo do `.p8` em `APPSTORE_PRIVATE_KEY`.
+4. O job instala o certificado e o perfil num keychain temporário, roda `flutter build ios --config-only` (gera xcconfig/SPM com os dart-defines), `xcodebuild archive` + `xcodebuild -exportArchive` (assinatura manual, método `app-store-connect`) e envia o IPA ao TestFlight com `fastlane pilot upload --skip_waiting_for_build_processing true`. O processamento pela Apple é assíncrono; os testadores internos são configurados no App Store Connect.
+5. Sem os segredos, o job só compila `flutter build ios --release --no-codesign` (valida a compilação no runner macOS) e publica o `Runner.app` compactado.
+
+> O job iOS só roda no GitHub Actions (runner `macos-latest`); nesta máquina Windows o build Android é validado pelo CI. A primeira execução com credenciais reais deve ser acompanhada no console da Apple/Google.
+
 ## O que o deploy faz
 
 1. `git fetch --prune origin main && git reset --hard origin/main` na pasta do clone (o checkout do servidor é espelho do repositório; não edite arquivos versionados por lá).

@@ -28,7 +28,8 @@ Aplicativo do TheWorldBusiness (Android, iOS e web): área do **empresário** (c
   - **Firebase** — `core/firebase.dart` inicializa o Firebase uma única vez com as opções `FIREBASE_*` passadas por `--dart-define` (as mesmas do push, mais `FIREBASE_MEASUREMENT_ID` opcional); sem as chaves nada é inicializado e o app segue normalmente. O push usa o mesmo bootstrap.
   - **Telemetria** — `core/telemetria.dart` (`Telemetria` e `TelemetriaFirebase`): eventos de negócio no **Firebase Analytics/GA4** (`login`, `sign_up`, `logout`, `criar_agente`, `salvar_agente` com a etapa, `excluir_agente`, `publicar_agente`/`despublicar_agente` em painel/ativar, `salvar_item_catalogo`, `mensagem_teste`, `iniciar_assinatura` com plano/tipo, `cancelar_assinatura`, `conectar_meta`, `abrir_cliente` por convite/direto, `mensagem_cliente`, `agendar_horario` com a duração, `deep_link_aberto`, `notificacao_aberta`), `screen_view` a cada rota nomeada (observador do `go_router`), id interno do usuário associado na sessão e limpo no logout, e erros no **Crashlytics** (`recordError`; no web, onde não há Crashlytics, vira o evento `erro_app`). Erros não tratados do Flutter, assíncronos e da zona raiz são capturados em `main`. Tudo é no-op seguro sem Firebase e nunca derruba o app.
   - **Testes** — `test/telemetria_test.dart`: eventos de login/logout e usuário, painel/wizard, cliente via deep link, telas registradas, catálogo de eventos, `limparParametros`, no-op sem Firebase e captura de erros assíncronos.
-- **Fora desta entrega** (demandas seguintes): builds de loja e submissão (4.1.1-11/12). O cartão recorrente é contratado pelo site (o `payment_token` é gerado pela biblioteca JavaScript da Efí); no app a contratação é por PIX.
+- **Builds de teste (4.1.1-11)**: assinatura de release Android no `android/app/build.gradle.kts`, nome do app "TheWorldBusiness" no Android/iOS e workflow `release.yml` (AAB/APK, IPA e envio à faixa interna do Google Play/TestFlight).
+- **Fora desta entrega** (demandas seguintes): ficha do app, privacidade e submissão à App Store/Google Play (4.1.1-12). O cartão recorrente é contratado pelo site (o `payment_token` é gerado pela biblioteca JavaScript da Efí); no app a contratação é por PIX.
 
 ## Estrutura
 
@@ -104,6 +105,12 @@ Sem essas chaves o app sobe sem push e sem telemetria (apenas registra um aviso)
 
 - `theworldbusiness://cliente/<chave>` (convite do cliente), `theworldbusiness://convite/<chave>`, `theworldbusiness://painel`, `theworldbusiness://agentes/<id>/wizard`.
 - `https://app.theworldbusiness.com.br/cliente/<chave>` (ou `/convite/<chave>`): no web com URL strategy limpa (o servidor precisa de fallback para `index.html`); no Android/iOS exige `assetlinks.json`/`apple-app-site-association` no domínio e, no iOS, *Associated Domains*.
+
+### Builds de teste (lojas)
+
+- **Android**: `flutter build appbundle --release` gera o AAB (assinado com a chave de release de `android/key.properties` ou das variáveis `ANDROID_KEYSTORE_*`; sem elas, chave de debug); `flutter build apk --release` gera o APK universal para testadores.
+- **iOS** (somente macOS): `flutter build ipa --release` com o certificado e o perfil de distribuição instalados.
+- **CI**: o workflow `.github/workflows/release.yml` (*Release (TestFlight e Google Play)*) roda em tags `v*` ou manualmente, gera os artefatos e publica na faixa interna do Google Play e no TestFlight quando os segredos estão configurados; versão e build podem vir da tag (`vX.Y.Z`), de `--build-name`/`--build-number` ou das entradas do workflow. Passo a passo de keystore, conta de serviço, certificado e chaves em [`../deploy/README.md`](../deploy/README.md).
 
 ## Testes e análise
 

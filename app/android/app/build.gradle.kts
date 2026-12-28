@@ -1,8 +1,31 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Assinatura de release (4.1.1-11): lê android/key.properties (fora do Git) ou as variáveis de
+// ambiente ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS e
+// ANDROID_KEY_PASSWORD. O caminho do keystore pode ser absoluto ou relativo a app/android/app.
+// Sem essas informações o release continua sendo assinado com a chave de debug (apenas para
+// testes locais/CI; um AAB assinado em debug não é aceito pelo Google Play).
+val propriedadesKeystore = Properties()
+val arquivoKeystore = rootProject.file("key.properties")
+if (arquivoKeystore.exists()) {
+    FileInputStream(arquivoKeystore).use { propriedadesKeystore.load(it) }
+}
+
+fun segredo(ambiente: String, propriedade: String): String? =
+    (System.getenv(ambiente) ?: propriedadesKeystore.getProperty(propriedade))?.trim()?.takeIf { it.isNotEmpty() }
+
+val caminhoKeystore = segredo("ANDROID_KEYSTORE_PATH", "storeFile")
+val senhaKeystore = segredo("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val aliasKeystore = segredo("ANDROID_KEY_ALIAS", "keyAlias")
+val senhaChave = segredo("ANDROID_KEY_PASSWORD", "keyPassword")
+val temAssinaturaRelease = caminhoKeystore != null && senhaKeystore != null && aliasKeystore != null && senhaChave != null
 
 android {
     namespace = "br.com.theworldbusiness"
@@ -15,7 +38,6 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "br.com.theworldbusiness"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -29,11 +51,25 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (temAssinaturaRelease) {
+            create("release") {
+                storeFile = file(caminhoKeystore!!)
+                storePassword = senhaKeystore
+                keyAlias = aliasKeystore
+                keyPassword = senhaChave
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (temAssinaturaRelease) {
+                signingConfigs.getByName("release")
+            } else {
+                // Sem keystore de release configurado: usa a chave de debug para o build não quebrar.
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

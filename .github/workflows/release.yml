@@ -1,0 +1,380 @@
+name: Release (TestFlight e Google Play)
+
+# Publica builds de teste (4.1.1-11): faixa interna do Google Play (AAB) e TestFlight (IPA).
+# - Disparado por tag `v*` (ex.: v1.0.0) ou manualmente (workflow_dispatch).
+# - Sem os segredos de assinatura/loja o build é gerado como artefato (Android assinado em
+#   debug; iOS sem assinatura) e o envio à loja é apenas avisado — nada falha.
+# - Segredos e variáveis: ver "Builds de teste (TestFlight e Google Play)" no deploy/README.md.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      build_name:
+        description: "Versão (ex.: 1.0.0). Vazio = tag vX.Y.Z ou a versão do pubspec.yaml"
+        required: false
+        default: ""
+      build_number:
+        description: "Número do build (versionCode/CVBundleVersion). Vazio = número da execução"
+        required: false
+        default: ""
+      publicar_android:
+        description: "Enviar o AAB à faixa interna do Google Play (se os segredos existirem)"
+        type: boolean
+        default: true
+      publicar_ios:
+        description: "Enviar o IPA ao TestFlight (se os segredos existirem)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  API_BASE_URL_PADRAO: https://api.theworldbusiness.com.br
+
+jobs:
+  android:
+    name: Android — AAB/APK e faixa interna do Google Play
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Dependências
+        run: flutter pub get
+
+      - name: Versão do build
+        shell: bash
+        env:
+          ENTRADA_VERSAO: ${{ inputs.build_name }}
+          ENTRADA_BUILD: ${{ inputs.build_number }}
+        run: |
+          VERSAO="$ENTRADA_VERSAO"
+          if [ -z "$VERSAO" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then VERSAO="${GITHUB_REF_NAME#v}"; fi
+          if ! printf '%s' "$VERSAO" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            VERSAO="$(grep -E '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*//' | cut -d+ -f1 | tr -d '[:space:]')"
+          fi
+          BUILD="$ENTRADA_BUILD"
+          if ! printf '%s' "$BUILD" | grep -Eq '^[0-9]+$'; then BUILD="$GITHUB_RUN_NUMBER"; fi
+          echo "VERSAO_APP=$VERSAO" >> "$GITHUB_ENV"
+          echo "BUILD_APP=$BUILD" >> "$GITHUB_ENV"
+          {
+            echo "### Android"
+            echo "- Versão: \`$VERSAO\` (build \`$BUILD\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Assinatura de release
+        id: assinatura
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "assinado=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Segredos de assinatura Android ausentes (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD): o AAB será assinado em debug e NÃO será enviado ao Google Play."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          {
+            echo "storeFile=$GITHUB_WORKSPACE/app/android/app/upload-keystore.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/key.properties
+          echo "assinado=true" >> "$GITHUB_OUTPUT"
+          echo "- Assinatura de release configurada." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build AAB e APK (release)
+        shell: bash
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ vars.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          FIREBASE_MEASUREMENT_ID: ${{ vars.FIREBASE_MEASUREMENT_ID }}
+          FIREBASE_STORAGE_BUCKET: ${{ vars.FIREBASE_STORAGE_BUCKET }}
+        run: |
+          if [ -z "${API_BASE_URL:-}" ]; then API_BASE_URL="$API_BASE_URL_PADRAO"; fi
+          DEFINES=("--dart-define=API_BASE_URL=$API_BASE_URL")
+          for nome in FIREBASE_API_KEY FIREBASE_APP_ID FIREBASE_MESSAGING_SENDER_ID FIREBASE_PROJECT_ID FIREBASE_MEASUREMENT_ID FIREBASE_STORAGE_BUCKET; do
+            if [ -n "${!nome:-}" ]; then DEFINES+=("--dart-define=$nome=${!nome}"); fi
+          done
+          echo "API em $API_BASE_URL"
+          flutter build appbundle --release --build-name="$VERSAO_APP" --build-number="$BUILD_APP" "${DEFINES[@]}"
+          flutter build apk --release --build-name="$VERSAO_APP" --build-number="$BUILD_APP" "${DEFINES[@]}"
+
+      - name: Artefatos Android
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-${{ env.VERSAO_APP }}+${{ env.BUILD_APP }}
+          path: |
+            app/build/app/outputs/bundle/release/app-release.aab
+            app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Credenciais do Google Play
+        id: play
+        shell: bash
+        env:
+          PLAY_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -n "$PLAY_JSON" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publicar na faixa interna do Google Play
+        if: steps.assinatura.outputs.assinado == 'true' && steps.play.outputs.ok == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publicar_android)
+        uses: r0adkll/upload-google-play@v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: br.com.theworldbusiness
+          releaseFiles: app/build/app/outputs/bundle/release/app-release.aab
+          track: internal
+          status: completed
+          changesNotSentForReview: false
+
+      - name: Resumo do envio ao Google Play
+        if: steps.assinatura.outputs.assinado != 'true' || steps.play.outputs.ok != 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publicar_android)
+        shell: bash
+        run: |
+          echo "::notice::AAB gerado como artefato; envio ao Google Play não executado (assinatura ausente, credenciais do Google Play ausentes ou publicação desmarcada)."
+          echo "- Envio ao Google Play: não executado (gerado apenas o artefato)." >> "$GITHUB_STEP_SUMMARY"
+
+  ios:
+    name: iOS — IPA e TestFlight
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Dependências
+        run: flutter pub get
+
+      - name: Versão do build
+        shell: bash
+        env:
+          ENTRADA_VERSAO: ${{ inputs.build_name }}
+          ENTRADA_BUILD: ${{ inputs.build_number }}
+        run: |
+          VERSAO="$ENTRADA_VERSAO"
+          if [ -z "$VERSAO" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then VERSAO="${GITHUB_REF_NAME#v}"; fi
+          if ! printf '%s' "$VERSAO" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            VERSAO="$(grep -E '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*//' | cut -d+ -f1 | tr -d '[:space:]')"
+          fi
+          BUILD="$ENTRADA_BUILD"
+          if ! printf '%s' "$BUILD" | grep -Eq '^[0-9]+$'; then BUILD="$GITHUB_RUN_NUMBER"; fi
+          echo "VERSAO_APP=$VERSAO" >> "$GITHUB_ENV"
+          echo "BUILD_APP=$BUILD" >> "$GITHUB_ENV"
+          {
+            echo "### iOS"
+            echo "- Versão: \`$VERSAO\` (build \`$BUILD\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Credenciais de assinatura iOS
+        id: assinatura
+        shell: bash
+        env:
+          CERT_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PERFIL_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          EQUIPE: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          if [ -z "$CERT_BASE64" ] || [ -z "$CERT_PASSWORD" ] || [ -z "$PERFIL_BASE64" ] || [ -z "$EQUIPE" ]; then
+            echo "assinado=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Segredos de assinatura iOS ausentes (IOS_CERTIFICATE_BASE64, IOS_CERTIFICATE_PASSWORD, IOS_PROVISIONING_PROFILE_BASE64, IOS_TEAM_ID): o app será compilado sem assinatura e o TestFlight não será alimentado."
+            exit 0
+          fi
+          CERT="$RUNNER_TEMP/distribuicao.p12"
+          PERFIL="$RUNNER_TEMP/perfil.mobileprovision"
+          KEYCHAIN="$RUNNER_TEMP/assinatura.keychain-db"
+          SENHA_KEYCHAIN="$(uuidgen)"
+          echo "$CERT_BASE64" | base64 --decode > "$CERT"
+          echo "$PERFIL_BASE64" | base64 --decode > "$PERFIL"
+          security create-keychain -p "$SENHA_KEYCHAIN" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$SENHA_KEYCHAIN" "$KEYCHAIN"
+          security import "$CERT" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          curl -fsSL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
+          security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -A -t cert -f der -k "$KEYCHAIN" || true
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$SENHA_KEYCHAIN" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$KEYCHAIN"
+          NOME_PERFIL="$(security cms -D -i "$PERFIL" | plutil -extract Name raw -)"
+          UUID_PERFIL="$(security cms -D -i "$PERFIL" | plutil -extract UUID raw -)"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PERFIL" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID_PERFIL.mobileprovision"
+          echo "NOME_PERFIL=$NOME_PERFIL" >> "$GITHUB_ENV"
+          echo "assinado=true" >> "$GITHUB_OUTPUT"
+          echo "- Certificado e perfil de provisionamento \"$NOME_PERFIL\" instalados." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build iOS (sem assinatura)
+        if: steps.assinatura.outputs.assinado != 'true'
+        shell: bash
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ vars.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          FIREBASE_MEASUREMENT_ID: ${{ vars.FIREBASE_MEASUREMENT_ID }}
+          FIREBASE_STORAGE_BUCKET: ${{ vars.FIREBASE_STORAGE_BUCKET }}
+        run: |
+          if [ -z "${API_BASE_URL:-}" ]; then API_BASE_URL="$API_BASE_URL_PADRAO"; fi
+          DEFINES=("--dart-define=API_BASE_URL=$API_BASE_URL")
+          for nome in FIREBASE_API_KEY FIREBASE_APP_ID FIREBASE_MESSAGING_SENDER_ID FIREBASE_PROJECT_ID FIREBASE_MEASUREMENT_ID FIREBASE_STORAGE_BUCKET; do
+            if [ -n "${!nome:-}" ]; then DEFINES+=("--dart-define=$nome=${!nome}"); fi
+          done
+          flutter build ios --release --no-codesign --build-name="$VERSAO_APP" --build-number="$BUILD_APP" "${DEFINES[@]}"
+          (cd build/ios/iphoneos && zip -qry "$RUNNER_TEMP/ios-app-nao-assinado.zip" Runner.app)
+          echo "::notice::App iOS compilado sem assinatura (Runner.app); para gerar o IPA do TestFlight configure os segredos de assinatura iOS."
+
+      - name: Artefato iOS (sem assinatura)
+        if: steps.assinatura.outputs.assinado != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-app-nao-assinado-${{ env.VERSAO_APP }}+${{ env.BUILD_APP }}
+          path: ${{ runner.temp }}/ios-app-nao-assinado.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build IPA (assinado)
+        if: steps.assinatura.outputs.assinado == 'true'
+        shell: bash
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ vars.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          FIREBASE_MEASUREMENT_ID: ${{ vars.FIREBASE_MEASUREMENT_ID }}
+          FIREBASE_STORAGE_BUCKET: ${{ vars.FIREBASE_STORAGE_BUCKET }}
+        run: |
+          if [ -z "${API_BASE_URL:-}" ]; then API_BASE_URL="$API_BASE_URL_PADRAO"; fi
+          DEFINES=("--dart-define=API_BASE_URL=$API_BASE_URL")
+          for nome in FIREBASE_API_KEY FIREBASE_APP_ID FIREBASE_MESSAGING_SENDER_ID FIREBASE_PROJECT_ID FIREBASE_MEASUREMENT_ID FIREBASE_STORAGE_BUCKET; do
+            if [ -n "${!nome:-}" ]; then DEFINES+=("--dart-define=$nome=${!nome}"); fi
+          done
+          # Gera os arquivos de configuração do Flutter (xcconfig, pacote Swift dos plugins e dart-defines).
+          flutter build ios --config-only --release --no-codesign --build-name="$VERSAO_APP" --build-number="$BUILD_APP" "${DEFINES[@]}"
+          ARCHIVE="$RUNNER_TEMP/Runner.xcarchive"
+          EXPORT="$RUNNER_TEMP/ipa"
+          rm -rf "$ARCHIVE" "$EXPORT"
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
+            -archivePath "$ARCHIVE" archive -destination 'generic/platform=iOS' \
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+            CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="$NOME_PERFIL" \
+            -allowProvisioningUpdates
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>teamID</key>
+            <string>$IOS_TEAM_ID</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>br.com.theworldbusiness</key>
+              <string>$NOME_PERFIL</string>
+            </dict>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>stripSwiftSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          ls -la "$EXPORT"
+
+      - name: Artefato iOS (IPA)
+        if: steps.assinatura.outputs.assinado == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa-${{ env.VERSAO_APP }}+${{ env.BUILD_APP }}
+          path: ${{ runner.temp }}/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Credenciais do TestFlight
+        id: testflight
+        if: steps.assinatura.outputs.assinado == 'true'
+        shell: bash
+        env:
+          CHAVE_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          EMISSOR_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          CHAVE_PRIVADA: ${{ secrets.APPSTORE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$CHAVE_ID" ] || [ -z "$EMISSOR_ID" ] || [ -z "$CHAVE_PRIVADA" ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Segredos do App Store Connect ausentes (APPSTORE_KEY_ID, APPSTORE_ISSUER_ID, APPSTORE_PRIVATE_KEY): IPA gerado como artefato, sem envio ao TestFlight."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os
+          chave = os.environ["CHAVE_PRIVADA"].replace("\\n", "\n")
+          destino = os.path.join(os.environ["RUNNER_TEMP"], "chave_appstore.json")
+          with open(destino, "w", encoding="utf-8") as arquivo:
+              json.dump({"key_id": os.environ["CHAVE_ID"], "issuer_id": os.environ["EMISSOR_ID"], "key": chave, "in_house": False}, arquivo)
+          PY
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar no TestFlight
+        if: steps.assinatura.outputs.assinado == 'true' && steps.testflight.outputs.ok == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publicar_ios)
+        shell: bash
+        run: |
+          gem install fastlane --no-document
+          IPA="$(ls "$RUNNER_TEMP"/ipa/*.ipa | head -n 1)"
+          fastlane pilot upload --ipa "$IPA" --api_key_path "$RUNNER_TEMP/chave_appstore.json" --skip_waiting_for_build_processing true
+          echo "- IPA enviado ao TestFlight (o processamento pela Apple é assíncrono)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resumo do envio ao TestFlight
+        if: steps.assinatura.outputs.assinado == 'true' && (steps.testflight.outputs.ok != 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publicar_ios))
+        shell: bash
+        run: |
+          echo "::notice::IPA gerado como artefato; envio ao TestFlight não executado (credenciais do App Store Connect ausentes ou publicação desmarcada)."
+          echo "- Envio ao TestFlight: não executado (gerado apenas o artefato)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Limpar credenciais
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/chave_appstore.json" "$RUNNER_TEMP/distribuicao.p12" "$RUNNER_TEMP/perfil.mobileprovision" "$RUNNER_TEMP/ExportOptions.plist"

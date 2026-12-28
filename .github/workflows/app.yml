@@ -54,6 +54,11 @@ jobs:
       - name: Build Android (APK debug)
         run: flutter build apk --debug
 
+      # Valida o build de release (R8/Gradle/assinatura): sem os segredos de release o AAB
+      # sai assinado em debug; o envio assinado às lojas é feito pelo workflow "Release".
+      - name: Build Android (AAB release)
+        run: flutter build appbundle --release
+
       - name: Publicar artefatos dos builds
         uses: actions/upload-artifact@v4
         with:
@@ -61,5 +66,6 @@ jobs:
           path: |
             app/build/web
             app/build/app/outputs/flutter-apk/app-debug.apk
+            app/build/app/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 14

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -31,6 +32,7 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/meta"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/motor"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/pagamento"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/push"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/store"
 )
 
@@ -103,6 +105,26 @@ func main() {
 			logger.Warn("EFIPAY_PIX_CHAVE não definida; as cobranças PIX serão criadas sem chave")
 		}
 	}
+	// Push (FCM/APNs/Web Push): opcional. Sem a conta de serviço do Firebase os
+	// dispositivos ainda são registrados, mas nenhuma notificação é enviada.
+	var enviadorPush push.Enviador
+	if strings.TrimSpace(cfg.FCMServiceAccount) != "" || strings.TrimSpace(cfg.FCMProjectID) != "" {
+		clienteFCM, errFCM := push.NovoClienteFCM(push.OpcoesFCM{
+			ProjectID:    cfg.FCMProjectID,
+			CaminhoConta: cfg.FCMServiceAccount,
+			APIURL:       cfg.FCMAPIURL,
+		})
+		if errFCM != nil {
+			logger.Warn("push desligado: credenciais do Firebase invalidas", "err", errFCM)
+		} else {
+			enviadorPush = clienteFCM
+			logger.Info("push ativo via Firebase Cloud Messaging", "projeto", cfg.FCMProjectID)
+		}
+	} else {
+		logger.Info("push desligado (FIREBASE_PROJECT_ID/FIREBASE_SERVICE_ACCOUNT_JSON nao definidos)")
+	}
+	pushSvc := push.Novo(push.Dependencias{Dispositivos: st.Dispositivos(), Enviador: enviadorPush, Logger: logger})
+
 	var agenteSvc *agente.Service
 	assinaturaSvc := assinatura.Novo(assinatura.Dependencias{
 		Repo:       st.Assinaturas(),
@@ -125,6 +147,17 @@ func main() {
 		},
 		DefinirStatusAgente: func(ctx context.Context, agenteID, status string) error {
 			return agenteSvc.DefinirStatus(ctx, agenteID, status)
+		},
+		AvisarAssinatura: func(ctx context.Context, agenteID string, a *assinatura.Assinatura) {
+			dono, err := st.Agentes().UsuarioDoAgente(ctx, agenteID)
+			if err != nil {
+				logger.Warn("push: dono do agente nao encontrado para aviso de assinatura", "agente_id", agenteID, "err", err)
+				return
+			}
+			mensagem := "A assinatura do plano " + a.Plano + " está ativa e o agente foi liberado."
+			if err := pushSvc.NotificarUsuario(ctx, dono, "Pagamento confirmado", mensagem, map[string]string{"rota": "/painel"}); err != nil {
+				logger.Warn("push: aviso de assinatura falhou", "agente_id", agenteID, "err", err)
+			}
 		},
 		WebhookToken: cfg.EfiWebhookToken,
 		Logger:       logger,
@@ -192,6 +225,14 @@ func main() {
 		Catalogo: catalogoSvc,
 		Repo:     st.Agendamentos(),
 		Logger:   logger,
+		AvisarAgendamento: func(ctx context.Context, agenteID string, a *agendamento.Agendamento) error {
+			dono, err := st.Agentes().UsuarioDoAgente(ctx, agenteID)
+			if err != nil {
+				return err
+			}
+			mensagem := fmt.Sprintf("%s — %s às %s (%s)", a.ItemNome, dataBR(a.Data), a.HoraInicio, a.ClienteNome)
+			return pushSvc.NotificarUsuario(ctx, dono, "Novo agendamento", mensagem, map[string]string{"rota": "/painel"})
+		},
 	})
 
 	handler := httpapi.NewRouter(httpapi.Deps{
@@ -205,6 +246,7 @@ func main() {
 		Motor:       motorSvc,
 		Canais:      canaisSvc,
 		Agendamento: agendamentoSvc,
+		Push:        pushSvc,
 		FrontendURL: cfg.FrontendURL,
 	})
 
@@ -251,6 +293,15 @@ func verificarModeloLLM(ctx context.Context, cliente *llm.Client, logger *slog.L
 		logger.Warn("modelo nao encontrado no Ollama; instale com \"ollama pull <modelo>\" (enquanto isso vale o fallback deterministico)",
 			"modelo", cliente.Modelo())
 	}
+}
+
+// dataBR converte "AAAA-MM-DD" em "DD/MM/AAAA" para textos de notificação.
+func dataBR(iso string) string {
+	data, err := time.Parse("2006-01-02", iso)
+	if err != nil {
+		return iso
+	}
+	return data.Format("02/01/2006")
 }
 
 // segredoJWT usa JWT_SECRET; em desenvolvimento aceita um segredo aleatório temporário.

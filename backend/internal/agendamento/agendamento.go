@@ -142,16 +142,19 @@ type Dependencias struct {
 	Repo     Repository
 	Logger   *slog.Logger
 	Agora    func() time.Time
+	// AvisarAgendamento é chamado (best-effort) após criar um agendamento (ex.: push para o dono do agente).
+	AvisarAgendamento func(ctx context.Context, agenteID string, a *Agendamento) error
 }
 
 // Service implementa a vitrine, os horários e o agendamento do cliente.
 type Service struct {
-	widgets  WidgetResolver
-	empresas EmpresaResolver
-	catalogo CatalogoResolver
-	repo     Repository
-	logger   *slog.Logger
-	agora    func() time.Time
+	widgets           WidgetResolver
+	empresas          EmpresaResolver
+	catalogo          CatalogoResolver
+	repo              Repository
+	logger            *slog.Logger
+	agora             func() time.Time
+	avisarAgendamento func(ctx context.Context, agenteID string, a *Agendamento) error
 }
 
 // Novo cria o serviço de agendamento.
@@ -165,12 +168,13 @@ func Novo(d Dependencias) *Service {
 		agora = time.Now
 	}
 	return &Service{
-		widgets:  d.Widgets,
-		empresas: d.Empresas,
-		catalogo: d.Catalogo,
-		repo:     d.Repo,
-		logger:   logger,
-		agora:    agora,
+		widgets:           d.Widgets,
+		empresas:          d.Empresas,
+		catalogo:          d.Catalogo,
+		repo:              d.Repo,
+		logger:            logger,
+		agora:             agora,
+		avisarAgendamento: d.AvisarAgendamento,
 	}
 }
 
@@ -341,6 +345,12 @@ func (s *Service) Agendar(ctx context.Context, chave string, entrada EntradaAgen
 		return nil, err
 	}
 	s.logger.Info("agendamento criado", "agendamento_id", novo.ID, "agente_id", agenteAtual.ID, "data", data, "hora_inicio", hora)
+	if s.avisarAgendamento != nil {
+		if err := s.avisarAgendamento(ctx, agenteAtual.ID, novo); err != nil {
+			// O aviso (push) é best-effort: não desfaz o agendamento já gravado.
+			s.logger.Warn("agendamento: aviso apos criar falhou", "agendamento_id", novo.ID, "err", err)
+		}
+	}
 	return novo, nil
 }
 

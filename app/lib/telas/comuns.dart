@@ -18,7 +18,11 @@ class _RedirecionarState extends State<Redirecionar> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) context.go(widget.para);
+      if (!mounted) return;
+      // Se outra navegação (ex.: deep link) já substituiu esta rota, não redireciona.
+      final rota = ModalRoute.of(context);
+      if (rota != null && !rota.isCurrent) return;
+      context.go(widget.para);
     });
   }
 

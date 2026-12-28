@@ -300,6 +300,7 @@ type ambienteTeste struct {
 	agentes map[string]*AgenteResumo
 	donos   map[string]string
 	svc     *Service
+	avisos  []string
 }
 
 func novoAmbiente(t *testing.T, gatewayConfigurado bool) *ambienteTeste {
@@ -352,6 +353,9 @@ func novoAmbiente(t *testing.T, gatewayConfigurado bool) *ambienteTeste {
 				resumo.Status = status
 			}
 			return nil
+		},
+		AvisarAssinatura: func(_ context.Context, agenteID string, assinatura *Assinatura) {
+			a.avisos = append(a.avisos, agenteID+":"+assinatura.Plano+":"+assinatura.Status)
 		},
 		WebhookToken: "seg-token",
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -1177,5 +1181,32 @@ func TestSerializacaoPayloadEResultado(t *testing.T) {
 	}
 	if !strings.Contains(string(serializado), resultado.Pix.CopiaECola) || !strings.Contains(string(serializado), `"plano":"mensal"`) {
 		t.Fatalf("resultado serializado inesperado: %s", serializado)
+	}
+}
+
+func TestAvisoDeAssinaturaConfirmada(t *testing.T) {
+	a := novoAmbiente(t, true)
+	inicio, err := a.iniciarPix("agente-1", PlanoMensal)
+	if err != nil {
+		t.Fatalf("Iniciar PIX: %v", err)
+	}
+	// Criar o PIX ainda não confirma a assinatura: nenhum aviso.
+	if len(a.avisos) != 0 {
+		t.Fatalf("não deveria avisar antes do pagamento: %v", a.avisos)
+	}
+	a.pagarPix(inicio.Pagamento.GatewayID, a.agora)
+	if _, err := a.webhook(`{"pix":[{"txid":"`+inicio.Pagamento.GatewayID+`"}]}`, nil, "seg-token"); err != nil {
+		t.Fatalf("webhook PIX: %v", err)
+	}
+	if len(a.avisos) != 1 || a.avisos[0] != "agente-1:mensal:ativa" {
+		t.Fatalf("aviso de assinatura confirmada inesperado: %v", a.avisos)
+	}
+
+	// Repetir a entrega (duplicada) não dispara novo aviso.
+	if _, err := a.webhook(`{"pix":[{"txid":"`+inicio.Pagamento.GatewayID+`"}]}`, nil, "seg-token"); err != nil {
+		t.Fatalf("reentrega: %v", err)
+	}
+	if len(a.avisos) != 1 {
+		t.Fatalf("reentrega não pode repetir o aviso: %v", a.avisos)
 	}
 }

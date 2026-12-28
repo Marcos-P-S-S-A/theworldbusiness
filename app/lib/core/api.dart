@@ -248,4 +248,18 @@ class Api {
     }));
     return textoJson(dados['resposta']);
   }
+
+  // -------------------------------------------------------------------------
+  // Notificações push (token do aparelho/navegador do usuário logado)
+  // -------------------------------------------------------------------------
+
+  /// Registra (ou atualiza) o token de push do aparelho para o usuário atual.
+  Future<void> registrarDispositivo(String token, String plataforma) async {
+    await _cliente.post('/v1/dispositivos', {'token': token, 'plataforma': plataforma});
+  }
+
+  /// Remove o token de push do aparelho (ex.: logout).
+  Future<void> removerDispositivo(String token) async {
+    await _cliente.delete('/v1/dispositivos', {'token': token});
+  }
 }

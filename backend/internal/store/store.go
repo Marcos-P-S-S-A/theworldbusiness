@@ -48,6 +48,9 @@ func (s *Store) Canais() *Canais { return &Canais{s} }
 // Agendamentos devolve o repositório de agendamentos (agenda do cliente).
 func (s *Store) Agendamentos() *Agendamentos { return &Agendamentos{s} }
 
+// Dispositivos devolve o repositório de dispositivos de push.
+func (s *Store) Dispositivos() *Dispositivos { return &Dispositivos{s} }
+
 // Webhooks devolve o repositório de eventos de webhook (idempotência).
 func (s *Store) Webhooks() *Webhooks { return &Webhooks{s} }
 

@@ -4,14 +4,27 @@ import 'package:theworldbusiness/core/armazenamento.dart';
 import 'package:theworldbusiness/estado/providers.dart';
 import 'package:theworldbusiness/main.dart';
 
+import 'links_push_fakes.dart';
 import 'servidor_fake.dart';
 
-/// Monta o app com o servidor falso e aguarda a primeira tela estabilizar.
-Future<void> abrirApp(WidgetTester tester, ServidorFake servidor, Armazenamento armazenamento) async {
+/// Monta o app com o servidor falso, deep links e push controlados pelo teste.
+Future<void> abrirApp(
+  WidgetTester tester,
+  ServidorFake servidor,
+  Armazenamento armazenamento, {
+  FonteLinksFake? links,
+  ServicoPushFake? push,
+}) async {
+  final fonteLinks = links ?? FonteLinksFake();
+  final servicoPush = push ?? ServicoPushFake();
   await tester.pumpWidget(
     TheWorldBusinessApp(
       armazenamento: armazenamento,
-      overrides: [httpClientProvider.overrideWithValue(servidor.cliente)],
+      overrides: [
+        httpClientProvider.overrideWithValue(servidor.cliente),
+        fonteLinksProvider.overrideWithValue(fonteLinks),
+        servicoPushProvider.overrideWithValue(servicoPush),
+      ],
     ),
   );
   await tester.pumpAndSettle();

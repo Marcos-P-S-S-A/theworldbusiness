@@ -66,5 +66,28 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<!-- Deep links são tratados pelo app_links + go_router (deep linking nativo do Flutter desligado). -->
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>br.com.theworldbusiness</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>theworldbusiness</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Notificações push (FCM/APNs): requer a capability Push Notifications e a chave APNs no Firebase. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<key>FirebaseMessagingInstallationIdEnabled</key>
+	<true/>
 </dict>
 </plist>

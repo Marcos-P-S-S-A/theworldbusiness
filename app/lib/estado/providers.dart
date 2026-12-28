@@ -4,7 +4,9 @@ import 'package:http/http.dart' as http;
 import '../core/api.dart';
 import '../core/api_cliente.dart';
 import '../core/armazenamento.dart';
+import '../core/links_profundos.dart';
 import '../core/modelos.dart';
+import '../core/push.dart';
 
 /// Armazenamento de tokens (sobrescrito em `main` e nos testes).
 final armazenamentoProvider = Provider<Armazenamento>((ref) {
@@ -31,6 +33,18 @@ final apiProvider = Provider<Api>((ref) {
       armazenamento: ref.watch(armazenamentoProvider),
     ),
   );
+});
+
+/// Fonte de deep links do sistema (sobrescrita nos testes por um stream controlado).
+final fonteLinksProvider = Provider<FonteLinks>((ref) => FonteLinksAppLinks());
+
+/// Serviço de notificações push (FCM; sobrescrito nos testes por um fake).
+final servicoPushProvider = Provider<ServicoPush>((ref) {
+  final servico = ServicoPushFirebase();
+  ref.onDispose(() {
+    servico.parar();
+  });
+  return servico;
 });
 
 /// Estado da sessão do usuário.

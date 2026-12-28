@@ -241,3 +241,15 @@ func (s *Agentes) BuscarManualPDF(ctx context.Context, id string) (string, []byt
 	}
 	return nome, conteudo, nil
 }
+
+// UsuarioDoAgente devolve o id do usuário dono do agente (via empresa).
+func (s *Agentes) UsuarioDoAgente(ctx context.Context, agenteID string) (string, error) {
+	var usuarioID string
+	err := s.pool.QueryRow(ctx, `
+		SELECT e.usuario_id FROM agentes a JOIN empresas e ON e.id = a.empresa_id
+		WHERE a.id = $1`, agenteID).Scan(&usuarioID)
+	if err != nil {
+		return "", err
+	}
+	return usuarioID, nil
+}

@@ -15,6 +15,7 @@ class ServidorFake {
   final Map<String, List<Map<String, dynamic>>> pagamentos = {};
   final Map<String, Map<String, dynamic>> canais = {};
   final List<Map<String, dynamic>> agendamentos = [];
+  final List<Map<String, dynamic>> dispositivos = [];
   final List<String> chamadas = [];
 
   String? accessToken;
@@ -349,6 +350,27 @@ class ServidorFake {
 
     if (metodo == 'GET' && caminho == '/v1/me') {
       return _json(200, _usuarioPublico(usuario));
+    }
+
+    // ---- Dispositivos de push ----
+    if (caminho == '/v1/dispositivos' && metodo == 'POST') {
+      final token = (dados['token'] ?? '').toString().trim();
+      final plataforma = (dados['plataforma'] ?? '').toString().trim();
+      final campos = <String, String>{};
+      if (token.length < 10) campos['token'] = 'Token do dispositivo inválido.';
+      if (!const ['android', 'ios', 'web'].contains(plataforma)) {
+        campos['plataforma'] = 'Plataforma inválida (use android, ios ou web).';
+      }
+      if (campos.isNotEmpty) return _erro(422, 'validacao', 'Dados inválidos.', campos);
+      dispositivos.removeWhere((d) => d['token'] == token);
+      dispositivos.add({'token': token, 'plataforma': plataforma, 'usuario_id': usuario['id']});
+      return _semConteudo();
+    }
+    if (caminho == '/v1/dispositivos' && metodo == 'DELETE') {
+      final token = (dados['token'] ?? '').toString().trim();
+      if (token.isEmpty) return _erro(422, 'validacao', 'Dados inválidos.', {'token': 'Informe o token do dispositivo.'});
+      dispositivos.removeWhere((d) => d['token'] == token && d['usuario_id'] == usuario['id']);
+      return _semConteudo();
     }
 
     // ---- Empresa ----

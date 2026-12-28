@@ -2,16 +2,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/links_profundos.dart';
 import '../../estado/providers.dart';
 import '../../tema.dart';
 import '../comuns.dart';
-
-/// Extrai a chave do widget (64 caracteres hexadecimais) de um código, link ou
-/// trecho de script de incorporação colado pelo cliente.
-String? extrairChaveWidget(String texto) {
-  final encontrado = RegExp(r'[0-9a-fA-F]{64}').firstMatch(texto);
-  return encontrado?.group(0)?.toLowerCase();
-}
 
 /// Entrada da área do cliente: cola o convite (link/código do widget) e abre o atendimento.
 class ClienteEntradaTela extends ConsumerStatefulWidget {

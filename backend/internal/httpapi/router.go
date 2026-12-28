@@ -16,6 +16,7 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/catalogo"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/empresa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/motor"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/push"
 )
 
 // Deps reúne os serviços usados pelos handlers.
@@ -30,6 +31,7 @@ type Deps struct {
 	Motor       *motor.Service
 	Canais      *canais.Service
 	Agendamento *agendamento.Service
+	Push        *push.Service
 	FrontendURL string
 }
 
@@ -101,6 +103,10 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /v1/widget/{chave}", s.abrirVitrineWidget)
 	mux.HandleFunc("GET /v1/widget/{chave}/horarios", s.horariosWidget)
 	mux.HandleFunc("POST /v1/widget/{chave}/agendamentos", s.agendarWidget)
+
+	// Notificações push: registro do token do aparelho/navegador do usuário logado.
+	mux.Handle("POST /v1/dispositivos", s.autenticado(http.HandlerFunc(s.registrarDispositivo)))
+	mux.Handle("DELETE /v1/dispositivos", s.autenticado(http.HandlerFunc(s.removerDispositivo)))
 
 	// Rotas não encontradas respondem em JSON.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'core/links_profundos.dart';
 import 'telas/auth/login_tela.dart';
 import 'telas/auth/registro_tela.dart';
 import 'telas/cliente/cliente_entrada_tela.dart';
@@ -28,6 +29,11 @@ final roteadorProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/cliente/:chave',
         builder: (context, state) => ClienteTela(chave: state.pathParameters['chave'] ?? ''),
+      ),
+      // Alias amigável para links compartilhados: /convite/<chave> abre o cliente.
+      GoRoute(
+        path: '/convite/:chave',
+        builder: (context, state) => ClienteTela(chave: extrairChaveWidget(state.pathParameters['chave'] ?? '') ?? ''),
       ),
     ],
   );

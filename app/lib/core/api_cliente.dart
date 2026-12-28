@@ -79,7 +79,7 @@ class ApiCliente {
 
   Future<dynamic> put(String caminho, [Object? corpo]) => _enviar('PUT', caminho, corpo: corpo);
 
-  Future<dynamic> delete(String caminho) => _enviar('DELETE', caminho);
+  Future<dynamic> delete(String caminho, [Object? corpo]) => _enviar('DELETE', caminho, corpo: corpo);
 
   Future<dynamic> _enviar(
     String metodo,
@@ -106,7 +106,11 @@ class ApiCliente {
             body: corpo == null ? null : jsonEncode(corpo),
           );
         case 'DELETE':
-          resposta = await _http.delete(uri, headers: _cabecalhos());
+          resposta = await _http.delete(
+            uri,
+            headers: _cabecalhos(comCorpo: corpo != null),
+            body: corpo == null ? null : jsonEncode(corpo),
+          );
         default:
           throw UnsupportedError('Método HTTP não suportado: $metodo');
       }

@@ -176,9 +176,11 @@ type Dependencias struct {
 	ObterAgentePorID func(ctx context.Context, agenteID string) (*AgenteResumo, error)
 	// DefinirStatusAgente altera o status do agente (suspenso/publicado/rascunho).
 	DefinirStatusAgente func(ctx context.Context, agenteID, status string) error
-	WebhookToken        string
-	Logger              *slog.Logger
-	Agora               func() time.Time
+	// AvisarAssinatura é chamado (best-effort) quando um pagamento confirma a assinatura (ex.: push).
+	AvisarAssinatura func(ctx context.Context, agenteID string, a *Assinatura)
+	WebhookToken     string
+	Logger           *slog.Logger
+	Agora            func() time.Time
 }
 
 // Service expõe a consulta de planos/assinaturas, o gating, a cobrança recorrente
@@ -194,6 +196,7 @@ type Service struct {
 	webhookToken        string
 	logger              *slog.Logger
 	agora               func() time.Time
+	avisarAssinatura    func(ctx context.Context, agenteID string, a *Assinatura)
 }
 
 // Novo cria o serviço de assinaturas.
@@ -217,6 +220,7 @@ func Novo(d Dependencias) *Service {
 		webhookToken:        strings.TrimSpace(d.WebhookToken),
 		logger:              logger,
 		agora:               agora,
+		avisarAssinatura:    d.AvisarAssinatura,
 	}
 }
 
@@ -688,6 +692,9 @@ func (s *Service) aplicarPagamentoPago(ctx context.Context, a *Assinatura, p *Pa
 	}
 	// Pagamento confirmado regulariza o agente que o gating havia suspenso.
 	s.mudarStatusAgente(ctx, a.AgenteID, statusAgentePublicado, statusAgenteSuspenso)
+	if s.avisarAssinatura != nil {
+		s.avisarAssinatura(ctx, a.AgenteID, a)
+	}
 	return nil
 }
 

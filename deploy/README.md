@@ -66,6 +66,31 @@ A contratação de assinaturas, o webhook de pagamentos e a manutenção recorre
 
 Sem `EFIPAY_CLIENT_ID`/`EFIPAY_CLIENT_SECRET` a API e o worker sobem avisando no log; a contratação e o webhook respondem `503 pagamento_nao_configurado` e o worker apenas expira assinaturas vencidas.
 
+## Notificações push (Firebase) e deep links
+
+O backend registra os aparelhos/navegadores do usuário logado (`POST /v1/dispositivos`; `DELETE /v1/dispositivos` no logout) e envia push pelo **Firebase Cloud Messaging (HTTP v1)** em dois eventos: **novo agendamento** marcado pelo cliente e **pagamento confirmado** da assinatura — ambos com `data.rota = /painel` para o app abrir o painel ao tocar na notificação.
+
+1. **Backend**: crie o projeto no Firebase (Console → Configurações do projeto → Contas de serviço → *Gerar nova chave privada*), salve o JSON em `deploy/certs/firebase-sa.json` (fora do Git; montado em `/certs` no `api`) e defina em `deploy/.env`:
+   ```sh
+   FIREBASE_SERVICE_ACCOUNT_JSON=/certs/firebase-sa.json
+   FIREBASE_PROJECT_ID=<project_id do Firebase>
+   # opcional: FCM_API_URL (padrão https://fcm.googleapis.com)
+   ```
+   Sem essas variáveis a API sobe avisando no log; os dispositivos continuam sendo registrados, mas nenhum push é enviado. Tokens recusados pelo FCM (aparelho desinstalou, token expirou) são removidos automaticamente. A chave de serviço é lida no arranque: o `api` precisa ser reiniciado após alterá-la.
+2. **App**: o build do Flutter recebe as opções do Firebase por `--dart-define` (funcionam em Android, iOS e web sem `google-services.json`):
+   ```sh
+   flutter build web --release \
+     --dart-define=FIREBASE_API_KEY=... --dart-define=FIREBASE_APP_ID=... \
+     --dart-define=FIREBASE_MESSAGING_SENDER_ID=... --dart-define=FIREBASE_PROJECT_ID=... \
+     --dart-define=FIREBASE_VAPID_KEY=<chave Web Push do Firebase> \
+     --dart-define=API_BASE_URL=https://api.theworldbusiness.com.br
+   ```
+   no Android/iOS os mesmos `FIREBASE_*` (sem `FIREBASE_VAPID_KEY`, que é só do web) habilitam o registro do aparelho. Sem as chaves o app funciona normalmente, apenas sem push. No iOS, habilite a capability **Push Notifications** e envie a chave APNs no Firebase; no Android 13+ o app pede a permissão de notificações.
+3. **Deep links**:
+   - Esquema próprio: `theworldbusiness://cliente/<chave>`, `theworldbusiness://convite/<chave>`, `theworldbusiness://painel` e `theworldbusiness://agentes/<id>/wizard`. Já funciona no Android (intent filters no `AndroidManifest.xml`) e no iOS (`CFBundleURLTypes` no `Info.plist`).
+   - Web: o app usa URLs limpas (`usePathUrlStrategy`), então `https://app.theworldbusiness.com.br/cliente/<chave>` (e `/convite/<chave>`) abre direto o atendimento do cliente. O servidor do app web precisa devolver `index.html` para essas rotas (fallback de SPA no Nginx/Firebase Hosting).
+   - Android App Links (`https://app.theworldbusiness.com.br/cliente/<chave>` com `autoVerify`): publique `https://app.theworldbusiness.com.br/.well-known/assetlinks.json` com a impressão digital SHA-256 da chave de assinatura do app. No iOS, Universal Links exigem `apple-app-site-association` no domínio e a capability *Associated Domains* (`applinks:app.theworldbusiness.com.br`).
+
 ## Segredos no GitHub (Settings → Secrets and variables → Actions)
 
 | Segredo | Uso |

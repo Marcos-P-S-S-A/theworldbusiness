@@ -35,6 +35,9 @@ type Config struct {
 	EfiPixChave            string
 	EfiCertPEM             string
 	EfiKeyPEM              string
+	FCMProjectID           string
+	FCMServiceAccount      string
+	FCMAPIURL              string
 }
 
 // Load lê as variáveis de ambiente e aplica os padrões de desenvolvimento.
@@ -62,6 +65,9 @@ func Load() Config {
 		EfiPixChave:            env("EFIPAY_PIX_CHAVE", ""),
 		EfiCertPEM:             env("EFIPAY_CERT_PEM", ""),
 		EfiKeyPEM:              env("EFIPAY_KEY_PEM", ""),
+		FCMProjectID:           env("FIREBASE_PROJECT_ID", ""),
+		FCMServiceAccount:      env("FIREBASE_SERVICE_ACCOUNT_JSON", ""),
+		FCMAPIURL:              env("FCM_API_URL", "https://fcm.googleapis.com"),
 	}
 }
 

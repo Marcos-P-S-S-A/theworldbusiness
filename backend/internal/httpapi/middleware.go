@@ -90,16 +90,23 @@ func (s *servidor) comRecuperacao(next http.Handler) http.Handler {
 	})
 }
 
-// comCORS libera o app web (FRONTEND_URL) e responde aos preflights.
+// comCORS libera o app web (FRONTEND_URL), responde aos preflights e libera
+// o widget do site (script e API pública por chave) para qualquer origem.
 func (s *servidor) comCORS(next http.Handler) http.Handler {
 	origemApp := strings.TrimRight(strings.TrimSpace(s.deps.FrontendURL), "/")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origem := strings.TrimSpace(r.Header.Get("Origin"))
-		if origem != "" && origemApp != "" && origem == origemApp {
-			w.Header().Set("Access-Control-Allow-Origin", origem)
-			w.Header().Set("Vary", "Origin")
+		publicoWidget := r.URL.Path == "/widget.js" || strings.HasPrefix(r.URL.Path, "/v1/widget/")
+		if publicoWidget {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Request-ID")
+		} else {
+			if origem != "" && origemApp != "" && origem == origemApp {
+				w.Header().Set("Access-Control-Allow-Origin", origem)
+				w.Header().Set("Vary", "Origin")
+			}
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
 		}
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

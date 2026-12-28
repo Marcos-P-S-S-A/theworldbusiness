@@ -24,6 +24,34 @@ chmod 600 deploy/.env
 - O PostgreSQL do TheWorldBusiness sobe no próprio Compose, publicado só em `127.0.0.1:5433` (o PostgreSQL do Sistema usa a 5432). O `api` escuta em `127.0.0.1:8081` para o Nginx/Cloudflare na frente.
 - O **Ollama** já está instalado no servidor (porta `11434` no host); o Compose aponta `OLLAMA_URL=http://host.docker.internal:11434` com `host-gateway`. Preencha `OLLAMA_MODEL` em `deploy/.env` (ex.: `llama3.1:8b`, instalado no servidor com `ollama pull llama3.1:8b`) para o motor usar o LLM local; vazio mantém o respondedor determinístico. Se o Ollama/modelo falhar, o motor cai no determinístico e registra aviso no log do `api`.
 
+## Meta (WhatsApp, Messenger e Instagram), webhook e widget
+
+Canais Meta são configurados por variáveis de ambiente em `deploy/.env` (o Compose já passa o `env_file` para `api` e `worker`):
+
+1. **App na Meta** (developers.facebook.com): crie/abra o app com os produtos Messenger, Instagram (Instagram API / mensagens) e WhatsApp Business. Copie **App ID** e **App Secret** para `META_APP_ID` e `META_APP_SECRET`.
+2. **URL pública da API**: `API_PUBLIC_URL` (ex.: `https://api.theworldbusiness.com.br`, sem barra final). O redirect URI do OAuth é `API_PUBLIC_URL + /v1/canais/meta/callback`; cadastre-o em *Facebook Login → Configurações*.
+3. **Webhook**: no painel da Meta, cadastre a URL de callback `https://<API_PUBLIC_URL>/webhooks/meta` e um **Verify token** igual a `META_WEBHOOK_VERIFY_TOKEN`; assine os campos `messages` e `messaging_postbacks`. A API responde à verificação (`GET /webhooks/meta`) e inscreve automaticamente as páginas/WABA encontradas no OAuth (`{page-id}/subscribed_apps`, `{waba-id}/subscribed_apps`).
+4. **Chave de cifra**: gere `TOKEN_ENCRYPTION_KEY` com `openssl rand -hex 32`. É **obrigatória em produção** (a API não sobe sem ela) e cifra com AES-256-GCM os tokens dos canais em `canais.credenciais_cifradas`. Trocar a chave depois de canais conectados exige reconectá-los (os tokens antigos deixam de poder ser decifrados).
+5. **Opcionais**: `META_GRAPH_VERSION` (padrão `v21.0`), `META_GRAPH_URL` (padrão `https://graph.facebook.com`) e `META_OAUTH_URL` (padrão `https://www.facebook.com`).
+
+Com `META_APP_ID`/`META_APP_SECRET` vazios a API sobe normalmente e avisa no log; OAuth e webhook respondem `503 meta_nao_configurada`, enquanto o widget do site continua funcionando.
+
+**Widget do site**: cada agente nasce com um canal `widget` conectado cuja chave pública (`identificador_externo`, 64 hex) aparece em `GET /v1/agentes/{id}/canais`. No site do cliente, inclua:
+
+```html
+<script src="https://<API_PUBLIC_URL>/widget.js" data-chave="<CHAVE_DO_AGENTE>" async></script>
+```
+
+O widget só atende agente **publicado** e com **assinatura ativa**; pode ser testado com `curl -i https://<API_PUBLIC_URL>/widget.js`.
+
+Verificação rápida no servidor:
+
+```sh
+curl -i "http://127.0.0.1:8081/healthz"
+curl -i "http://127.0.0.1:8081/webhooks/meta?hub.mode=subscribe&hub.verify_token=<META_WEBHOOK_VERIFY_TOKEN>&hub.challenge=teste"   # 200 "teste"
+curl -i "http://127.0.0.1:8081/widget.js"
+```
+
 ## Segredos no GitHub (Settings → Secrets and variables → Actions)
 
 | Segredo | Uso |

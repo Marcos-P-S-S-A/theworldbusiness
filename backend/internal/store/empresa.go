@@ -33,6 +33,20 @@ func (s *Empresas) BuscarPorUsuario(ctx context.Context, usuarioID string) (*emp
 	return e, nil
 }
 
+// NomePorID devolve o nome da empresa pelo id (vazio se não existir).
+// Usado pelos canais para montar o contexto do motor a partir do agente.
+func (s *Empresas) NomePorID(ctx context.Context, empresaID string) (string, error) {
+	var nome string
+	err := s.pool.QueryRow(ctx, `SELECT nome FROM empresas WHERE id = $1`, empresaID).Scan(&nome)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return nome, nil
+}
+
 // Salvar insere ou atualiza a empresa pelo usuario_id.
 func (s *Empresas) Salvar(ctx context.Context, e *empresa.Empresa) error {
 	return s.pool.QueryRow(ctx, `

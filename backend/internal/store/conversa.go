@@ -43,6 +43,12 @@ func (s *Conversas) RegistrarMensagem(ctx context.Context, m *conversa.Mensagem)
 	).Scan(&m.CriadoEm)
 }
 
+// AtualizarStatusMensagem altera o status_envio da mensagem (ex.: enviada, entregue, erro).
+func (s *Conversas) AtualizarStatusMensagem(ctx context.Context, id, status string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE mensagens SET status_envio = $2 WHERE id = $1`, id, status)
+	return err
+}
+
 // ListarUltimasMensagens devolve as últimas mensagens em ordem cronológica.
 func (s *Conversas) ListarUltimasMensagens(ctx context.Context, conversaID string, limite int) ([]conversa.Mensagem, error) {
 	if limite <= 0 {

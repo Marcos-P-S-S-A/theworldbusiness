@@ -42,6 +42,12 @@ func (s *Store) Assinaturas() *Assinaturas { return &Assinaturas{s} }
 // Conversas devolve o repositório de conversas.
 func (s *Store) Conversas() *Conversas { return &Conversas{s} }
 
+// Canais devolve o repositório de canais (Meta e widget).
+func (s *Store) Canais() *Canais { return &Canais{s} }
+
+// Webhooks devolve o repositório de eventos de webhook (idempotência).
+func (s *Store) Webhooks() *Webhooks { return &Webhooks{s} }
+
 func violacaoUnica(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"

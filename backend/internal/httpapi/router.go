@@ -11,6 +11,7 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/apperr"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/assinatura"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/auth"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/canais"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/catalogo"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/empresa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/motor"
@@ -26,6 +27,7 @@ type Deps struct {
 	Catalogo    *catalogo.Service
 	Assinatura  *assinatura.Service
 	Motor       *motor.Service
+	Canais      *canais.Service
 	FrontendURL string
 }
 
@@ -79,6 +81,16 @@ func NewRouter(d Deps) http.Handler {
 	// Assinatura
 	mux.HandleFunc("GET /v1/planos", s.listarPlanos)
 	mux.Handle("GET /v1/agentes/{id}/assinatura", s.autenticado(http.HandlerFunc(s.consultarAssinatura)))
+
+	// Canais Meta e widget do site
+	mux.Handle("GET /v1/agentes/{id}/canais", s.autenticado(http.HandlerFunc(s.listarCanais)))
+	mux.Handle("POST /v1/agentes/{id}/canais/meta", s.autenticado(http.HandlerFunc(s.iniciarMeta)))
+	mux.Handle("DELETE /v1/canais/{canalId}", s.autenticado(http.HandlerFunc(s.excluirCanal)))
+	mux.HandleFunc("GET /v1/canais/meta/callback", s.callbackMeta)
+	mux.HandleFunc("GET /webhooks/meta", s.verificarWebhookMeta)
+	mux.HandleFunc("POST /webhooks/meta", s.receberWebhookMeta)
+	mux.HandleFunc("GET /widget.js", s.widgetScript)
+	mux.HandleFunc("POST /v1/widget/{chave}/mensagens", s.conversarWidget)
 
 	// Rotas não encontradas respondem em JSON.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

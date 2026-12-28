@@ -88,6 +88,17 @@ func (s *Service) NomeDoUsuario(ctx context.Context, usuarioID string) (string, 
 	return empresa.Nome, nil
 }
 
+// NomePorID devolve o nome da empresa pelo id (vazio se ainda não existir).
+func (s *Service) NomePorID(ctx context.Context, empresaID string) (string, error) {
+	repo, ok := s.repo.(interface {
+		NomePorID(ctx context.Context, empresaID string) (string, error)
+	})
+	if !ok {
+		return "", nil
+	}
+	return repo.NomePorID(ctx, empresaID)
+}
+
 var ufsValidas = map[string]bool{
 	"AC": true, "AL": true, "AP": true, "AM": true, "BA": true, "CE": true, "DF": true,
 	"ES": true, "GO": true, "MA": true, "MT": true, "MS": true, "MG": true, "PA": true,

@@ -17,6 +17,15 @@ const (
 	DirecaoSaida   = "saida"
 )
 
+// Status de envio de uma mensagem (mensagens.status_envio).
+const (
+	StatusRecebida = "recebida"
+	StatusPendente = "pendente"
+	StatusEnviada  = "enviada"
+	StatusEntregue = "entregue"
+	StatusErro     = "erro"
+)
+
 // Conversa é o fio de mensagens entre um contato externo e um agente em um canal.
 type Conversa struct {
 	ID             string    `json:"id"`
@@ -41,6 +50,8 @@ type Mensagem struct {
 type Repository interface {
 	BuscarOuCriarConversa(ctx context.Context, agenteID, canalID, contatoExterno string) (*Conversa, error)
 	RegistrarMensagem(ctx context.Context, m *Mensagem) error
+	// AtualizarStatusMensagem altera o status_envio de uma mensagem já gravada.
+	AtualizarStatusMensagem(ctx context.Context, id, status string) error
 	// ListarUltimasMensagens devolve até limite mensagens em ordem cronológica.
 	ListarUltimasMensagens(ctx context.Context, conversaID string, limite int) ([]Mensagem, error)
 }
@@ -73,6 +84,11 @@ func (s *Service) Registrar(ctx context.Context, conversaID, direcao, conteudo, 
 		return nil, err
 	}
 	return mensagem, nil
+}
+
+// AtualizarStatusMensagem altera o status_envio de uma mensagem já registrada.
+func (s *Service) AtualizarStatusMensagem(ctx context.Context, id, status string) error {
+	return s.repo.AtualizarStatusMensagem(ctx, id, status)
 }
 
 // Historico devolve as últimas JanelaTurnos mensagens, da mais antiga à mais recente.

@@ -307,6 +307,48 @@ func (s *Service) ManualPDF(ctx context.Context, usuarioID, agenteID string) (st
 	return nome, conteudo, nil
 }
 
+// NomeEmpresaDoAgente devolve o nome da empresa dona do agente (vazio se não existir).
+func (s *Service) NomeEmpresaDoAgente(ctx context.Context, agenteID string) (string, error) {
+	agenteAtual, err := s.repo.BuscarPorID(ctx, agenteID)
+	if err != nil {
+		if errors.Is(err, ErrNaoEncontrado) {
+			return "", nil
+		}
+		return "", err
+	}
+	if resolvedor, ok := s.empresas.(interface {
+		NomePorID(ctx context.Context, empresaID string) (string, error)
+	}); ok {
+		return resolvedor.NomePorID(ctx, agenteAtual.EmpresaID)
+	}
+	return "", nil
+}
+
+// ObterPorID devolve o agente pelo id (uso interno de canais e webhook; não verifica posse).
+func (s *Service) ObterPorID(ctx context.Context, agenteID string) (*Agente, error) {
+	agenteAtual, err := s.repo.BuscarPorID(ctx, agenteID)
+	if err != nil {
+		if errors.Is(err, ErrNaoEncontrado) {
+			return nil, apperr.NaoEncontrado("agente_nao_encontrado", "Agente não encontrado.")
+		}
+		return nil, err
+	}
+	return agenteAtual, nil
+}
+
+// ManualPDFPorAgente devolve nome e conteúdo do manual PDF pelo id do agente.
+// Sem manual, devolve valores vazios e nenhum erro.
+func (s *Service) ManualPDFPorAgente(ctx context.Context, agenteID string) (string, []byte, error) {
+	nome, conteudo, err := s.repo.BuscarManualPDF(ctx, agenteID)
+	if err != nil {
+		if errors.Is(err, ErrManualNaoEncontrado) {
+			return "", nil, nil
+		}
+		return "", nil, err
+	}
+	return nome, conteudo, nil
+}
+
 type dadosValidados struct {
 	nome                  string
 	apresentacao          string

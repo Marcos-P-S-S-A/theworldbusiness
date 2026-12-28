@@ -122,8 +122,8 @@ func (s *Agentes) Criar(ctx context.Context, a *agente.Agente) error {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO canais (id, agente_id, tipo, status)
-		VALUES ($1, $2, 'widget', 'conectado')`, uid.Novo(), a.ID); err != nil {
+		INSERT INTO canais (id, agente_id, tipo, status, identificador_externo)
+		VALUES ($1, $2, 'widget', 'conectado', $3)`, uid.Novo(), a.ID, chaveWidget()); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -119,6 +119,19 @@ func (s *Service) Listar(ctx context.Context, usuarioID, agenteID string) ([]Ite
 	return itens, nil
 }
 
+// ListarPorAgente devolve os itens do catálogo pelo id do agente, sem checar
+// posse (uso interno de canais/webhook/widget, que já validaram o agente).
+func (s *Service) ListarPorAgente(ctx context.Context, agenteID string) ([]Item, error) {
+	itens, err := s.repo.ListarPorAgente(ctx, agenteID)
+	if err != nil {
+		return nil, err
+	}
+	if itens == nil {
+		itens = []Item{}
+	}
+	return itens, nil
+}
+
 // Criar valida e adiciona um item ao catálogo do agente.
 func (s *Service) Criar(ctx context.Context, usuarioID, agenteID string, entrada Entrada) (*Item, error) {
 	resumo, err := s.agentes.ResumoCatalogo(ctx, usuarioID, agenteID)

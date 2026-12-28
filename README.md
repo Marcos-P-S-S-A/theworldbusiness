@@ -39,7 +39,9 @@ go run ./cmd/api        # API em http://localhost:8080
 go run ./cmd/worker     # worker de jobs assíncronos (placeholder nesta etapa)
 ```
 
-Sem `JWT_SECRET` no `.env`, a API em desenvolvimento usa um segredo aleatório efêmero (sessões expiram ao reiniciar); em `APP_ENV=production` o `JWT_SECRET` é obrigatório.
+Sem `JWT_SECRET` no `.env`, a API em desenvolvimento usa um segredo aleatório efêmero (sessões expiram ao reiniciar); em `APP_ENV=production` o `JWT_SECRET` é obrigatório. Sem `TOKEN_ENCRYPTION_KEY`, em desenvolvimento a API usa a chave fixa de desenvolvimento (e avisa no log); em produção a variável é obrigatória e cifra as credenciais dos canais.
+
+Canais Meta e widget: com `META_APP_ID`/`META_APP_SECRET` vazios, a integração Meta fica desligada (OAuth e webhook respondem `503 meta_nao_configurada`) e a API avisa no log; o widget do site funciona sempre. Para conectar WhatsApp/Messenger/Instagram em desenvolvimento, preencha `META_APP_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN` (verify token cadastrado no painel da Meta) e `API_PUBLIC_URL` (o redirect URI do OAuth é `API_PUBLIC_URL + /v1/canais/meta/callback`). Passo a passo em [`deploy/README.md`](deploy/README.md).
 
 Motor de conversa: com `OLLAMA_MODEL` vazio, o chat de teste usa só o respondedor determinístico (catálogo + regras). Com `OLLAMA_MODEL` definido (ex.: `llama3.1:8b`), o motor monta o prompt com persona, regras do wizard, catálogo ativo, texto do manual PDF e histórico, chama o Ollama em `OLLAMA_URL` (`POST /api/chat`, timeout de 90 s, até 2 tentativas em falha transitória) e **cai no determinístico** se o Ollama falhar ou se a resposta citar preço/link fora dos dados; a saudação inicial (mensagem vazia) é sempre determinística. No arranque, a API apenas avisa no log se o Ollama/modelo não responder. Em desenvolvimento sem Ollama, os testes usam um servidor falso (`httptest`).
 
@@ -53,13 +55,13 @@ go test ./...           # unitários; integração é pulada sem TEST_DATABASE_U
 go build ./...
 ```
 
-Teste de integração com PostgreSQL real (fluxo completo pela API: registo → login → empresa → agente → catálogo → chat de teste → manual PDF → gating de assinatura → publicação → isolamento entre usuários → refresh/logout):
+Testes de integração com PostgreSQL real (fluxo completo pela API — registo → login → empresa → agente → catálogo → chat de teste → manual PDF → gating de assinatura → publicação → isolamento entre usuários → refresh/logout — e o fluxo de canais Meta e widget: OAuth com Graph API falsa, credenciais cifradas, widget, exclusão/reconexão de canais, conflito entre agentes, verificação do webhook, mensagens Messenger/WhatsApp/Instagram com idempotência e falha de envio):
 
 ```sh
 docker exec theworldbusiness-db-1 createdb -U theworldbusiness theworldbusiness_test
 # PowerShell:
 $env:TEST_DATABASE_URL = "postgres://theworldbusiness:theworldbusiness@localhost:5433/theworldbusiness_test?sslmode=disable"
-go test ./internal/httpapi/ -run TestAPIComPostgres -v
+go test ./internal/httpapi/ -run 'TestAPIComPostgres|TestIntegracoesMetaComPostgres' -v
 ```
 
 > O teste trunca as tabelas de domínio do banco apontado por `TEST_DATABASE_URL` — use sempre um banco separado (`theworldbusiness_test`), nunca o banco de desenvolvimento.
@@ -87,9 +89,10 @@ Envelope de erro: `{"erro":{"codigo":"...","mensagem":"...","campos":{...}?}}`. 
 - **Empresa**: `GET /v1/empresa`, `PUT /v1/empresa`
 - **Agentes**: `GET/POST /v1/agentes`; `GET/PUT/DELETE /v1/agentes/{id}`; `POST /v1/agentes/{id}/teste` (chat de teste: LLM local via Ollama quando `OLLAMA_MODEL` está definido, com fallback determinístico; sem ele, determinístico); `POST /v1/agentes/{id}/publicar` (exige assinatura ativa; senão `402 assinatura_inativa`) e `/despublicar`; `PUT/DELETE /v1/agentes/{id}/manual` (PDF até 10 MB, multipart campo `arquivo`)
 - **Catálogo**: `GET/POST /v1/agentes/{id}/catalogo` (máx. 10 itens); `PUT/DELETE /v1/catalogo/{itemId}`
+- **Canais Meta e widget**: `GET /v1/agentes/{id}/canais`; `POST /v1/agentes/{id}/canais/meta` (devolve `{"url": ...}` do login oficial da Meta; exige assinatura ativa); `GET /v1/canais/meta/callback` (retorno do OAuth; conecta WhatsApp, Messenger e Instagram e inscreve o webhook); `DELETE /v1/canais/{canalId}` (o canal `widget` não pode ser excluído); `GET /webhooks/meta` (verificação) e `POST /webhooks/meta` (eventos com assinatura `X-Hub-Signature-256` e idempotência); `GET /widget.js` e `POST /v1/widget/{chave}/mensagens` (chat do widget do site, só para agente publicado e com assinatura ativa)
 - **Assinatura**: `GET /v1/planos` (público: `mensal` R$ 199,90/mês; `anual` R$ 149,90/mês, pago pelo ano inteiro); `GET /v1/agentes/{id}/assinatura`
 
-Entram nas próximas demandas: webhooks/canais Meta e widget (4.1.1-5), cobrança Efí Pay e rotas de contratação/cancelamento (4.1.1-6), o app Flutter (4.1.1-7 a 12) e a base de produção (4.1.1-13).
+Entram nas próximas demandas: cobrança Efí Pay e rotas de contratação/cancelamento (4.1.1-6), o app Flutter (4.1.1-7 a 12) e a base de produção (4.1.1-13).
 
 ## CI/CD
 
@@ -119,7 +122,7 @@ As demandas seguem o *Planejamento Estratégico — The World Business* (seção
 - [x] 4.1.1-2 — CI/CD (testes + integração PostgreSQL, imagem no GHCR, deploy SSH/Compose e builds web/APK; falta apenas cadastrar os segredos do servidor quando o host for definido)
 - [x] 4.1.1-3 — API Go (auth, empresa, agentes, regras do wizard, catálogo, manual PDF, chat de teste determinístico, planos/assinatura com gating, migrações e testes)
 - [x] 4.1.1-4 — Motor de conversa com LLM local via Ollama (`internal/llm` com timeout/retentativa, prompt com persona/regras/catálogo/manual PDF (`internal/pdftext`)/histórico, validação de preços e links, fallback determinístico e testes unitários + integração com PostgreSQL)
-- [ ] 4.1.1-5 — Integrações Meta em Go
+- [x] 4.1.1-5 — Integrações Meta em Go (`internal/meta` com OAuth Graph API, troca de tokens, descoberta/inscrição de páginas, Instagram e WhatsApp, envio de mensagens e verificação `X-Hub-Signature-256`; `internal/canais` com credenciais cifradas em AES-256-GCM, state assinado do OAuth, webhook idempotente por `webhook_eventos` respondendo pelo motor, canais por agente e widget do site `/widget.js` + API pública; migração `0003_widget_chaves`; testes unitários e integração PostgreSQL com Graph API falsa)
 - [ ] 4.1.1-6 — Assinatura recorrente e gating (cobrança Efí Pay)
 - [ ] 4.1.1-7 a 12 — App Flutter, push/deep links, analytics, builds de teste e lojas
 - [ ] 4.1.1-13 — Base de produção

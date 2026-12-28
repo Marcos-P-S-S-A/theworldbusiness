@@ -83,11 +83,11 @@ Decisões de implementação:
 
 | Tema | Decisão |
 |---|---|
-| Roteamento HTTP | `net/http` (ServeMux com padrões de método, Go 1.22+), sem framework pesado; middlewares próprios (recuperação de pânico, `X-Request-ID`, cabeçalhos de segurança, log estruturado com `log/slog`, CORS restrito a `FRONTEND_URL`, autenticação Bearer). |
+| Roteamento HTTP | `net/http` (ServeMux com padrões de método, Go 1.22+), sem framework pesado; middlewares próprios (recuperação de pânico, `X-Request-ID`, cabeçalhos de segurança, log estruturado com `log/slog`, CORS restrito a `FRONTEND_URL` nas rotas do app e `Access-Control-Allow-Origin: *` em `/widget.js` e `/v1/widget/*`, autenticação Bearer). |
 | Banco | PostgreSQL 16, banco e usuário próprios (`theworldbusiness`), isolados do Sistema; pool `pgx/v5`; migrações SQL versionadas embutidas (`//go:embed`) com runner próprio em `internal/database` (advisory lock, transação por arquivo, registro em `schema_migrations`). Em desenvolvimento o container publica `127.0.0.1:5433` no host para não conflitar com o PostgreSQL do Sistema (5432). |
 | Autenticação | E-mail + senha (argon2id em formato PHC); access token JWT HS256 (implementado com a biblioteca padrão) de 15 minutos; refresh token opaco de 30 dias, rotativo e revogável, armazenado só como hash SHA-256; papéis `empresario` e `admin`. |
-| Erros/JSON | Respostas JSON com envelope de erro consistente (`{"erro": {"codigo": "...", "mensagem": "...", "campos": {...}?}}`), status HTTP adequados (`validacao` 422 com erros por campo, `credenciais_invalidas`/`refresh_invalido`/`token_invalido`/`token_ausente` 401, `assinatura_inativa` 402, `agente_nao_encontrado` 404, `email_em_uso`/`limite_catalogo`/`nome_duplicado`/`empresa_nao_cadastrada` 409). |
-| Configuração | Variáveis de ambiente carregadas em `internal/config`; nenhum segredo no repositório (`.env` fora do Git; `.env.example` versionado). `JWT_SECRET` é obrigatório em produção; em desenvolvimento, ausente, a API usa um segredo aleatório efêmero e avisa no log. |
+| Erros/JSON | Respostas JSON com envelope de erro consistente (`{"erro": {"codigo": "...", "mensagem": "...", "campos": {...}?}}`), status HTTP adequados (`validacao` 422 com erros por campo, `credenciais_invalidas`/`refresh_invalido`/`token_invalido`/`token_ausente` 401, `assinatura_inativa` 402, `agente_nao_encontrado`/`canal_nao_encontrado`/`widget_nao_encontrado` 404, `email_em_uso`/`limite_catalogo`/`nome_duplicado`/`empresa_nao_cadastrada`/`canal_em_uso`/`canal_widget_protegido` 409, `agente_nao_publicado`/`assinatura_invalida`/`verificacao_invalida` 403, `meta_nao_configurada`/`servico_indisponivel` 503, `meta_oauth_falhou` 502). |
+| Configuração | Variáveis de ambiente carregadas em `internal/config`; nenhum segredo no repositório (`.env` fora do Git; `.env.example` versionado). `JWT_SECRET` é obrigatório em produção; em desenvolvimento, ausente, a API usa um segredo aleatório efêmero e avisa no log. `TOKEN_ENCRYPTION_KEY` também é obrigatória em produção (cifra as credenciais dos canais); em desenvolvimento, vazia, usa a chave fixa `config.ChaveCifraDesenvolvimento` e avisa no log. |
 | Observabilidade | Logs JSON em `stdout` (slog), request id por requisição, `/healthz` (vivo) e `/readyz` (pronto: ping no pool PostgreSQL feito a cada chamada). |
 
 ### 4.2 Motor de conversa e LLM local
@@ -104,9 +104,13 @@ Decisões de implementação:
 
 ### 4.3 Canais Meta e widget do site
 
-- **Meta (WhatsApp, Messenger e Instagram)**: OAuth pela Graph API; troca do code por token de longa duração; descoberta de páginas/contas; inscrição do webhook; verificação de assinatura `X-Hub-Signature-256`; **idempotência** por id de mensagem/evento (`webhook_eventos`). Tokens são armazenados cifrados (chave em variável de ambiente).
-- **Envio de respostas** feito pelo worker (Graph API), com retentativa e registro de status por mensagem.
-- **Widget do site**: script servido pelo backend (`/widget.js`) e API pública por chave do agente; ativo por padrão quando o agente é publicado. O visitante conversa com o agente em um chat embutido no site do cliente.
+- **Implementado (4.1.1-5)**:
+  - **`internal/meta`** — cliente da Graph API (`v21.0` por padrão, URL e versão configuráveis): URL do login oficial (`dialog/oauth`), troca do `code` por token de curta duração e depois de longa duração (`fb_exchange_token`), descoberta de páginas (`me/accounts`, com `instagram_business_account`), contas WhatsApp (`me/whatsapp_business_accounts` + `phone_numbers`) e inscrição do app no webhook (`{page-id}/subscribed_apps` com `messages,messaging_postbacks` e `{waba-id}/subscribed_apps`); envio de texto (Messenger/Instagram `POST /{page|ig}/messages` e WhatsApp `POST /{phone_number_id}/messages`); verificação de assinatura `X-Hub-Signature-256` (HMAC-SHA256 do corpo com `META_APP_SECRET`, comparação em tempo constante) e interpretação do payload em eventos idempotentes.
+  - **`internal/canais`** — OAuth e webhook da Meta e widget do site. Credenciais dos canais (`{token, nome}` em JSON) cifradas com AES-256-GCM (`TOKEN_ENCRYPTION_KEY`: 64 hex, base64 de 32 bytes ou 32 bytes; nonce aleatório por gravação). O `state` do OAuth é assinado (HMAC-SHA256 derivado da chave de cifra), guarda usuário/agente e expira em 15 minutos, sem tabela extra. No callback: valida state, posse e assinatura ativa; troca o code; descobre as contas; inscreve o webhook; e grava os canais numa transação (reconexão do mesmo agente atualiza; canal externo de outro agente → `409 canal_em_uso` sem gravar nada; falha de inscrição deixa o canal com status `erro`).
+  - **Webhook da Meta** — `GET /webhooks/meta` confere `hub.mode`/`hub.verify_token`/`hub.challenge` (modo inválido → `400 modo_invalido`; token errado ou vazio → `403 verificacao_invalida`). `POST /webhooks/meta` aceita corpo até 2 MB: assinatura inválida → `403 assinatura_invalida`; payload inválido → `400 payload_invalido`. Cada evento é registrado em `webhook_eventos` (`origem = "meta"`, chave `msg:<id>` da mensagem ou hash dos eventos ignorados) antes de processar; reentrega vira duplicado e não gera nova resposta nem novo envio. Para mensagens de texto: procura o canal por (tipo, identificador externo), exige agente `publicado` e assinatura ativa (senão o evento é registrado como ignorado), registra a entrada `recebida`, chama o motor com o histórico da conversa (janela de 40 turnos), registra a saída como `pendente` e envia pela Graph API de forma síncrona, atualizando o status para `enviada` ou `erro`. Falha de envio não derruba o webhook (responde 200; a mensagem fica `erro` para retentativa assíncrona na fase do worker). Eventos sem texto (status, mídia, eco, postback) são registrados e ignorados. Em erro interno, o evento é removido de `webhook_eventos` (para a Meta reenviar) e a API responde 500.
+  - **Widget do site** — `GET /widget.js` (JavaScript embutido no backend; botão flutuante + painel de chat, contato por `localStorage`, POST para `/v1/widget/{chave}/mensagens`) e API pública por chave (`canais.identificador_externo` do canal `widget`, 64 hex gerados ao criar o agente; a migração `0003_widget_chaves` preenche agentes criados antes). Atende só agente `publicado` e com assinatura ativa (`403 agente_nao_publicado`, `402 assinatura_inativa`), valida mensagem (1–2000 caracteres) e contato (`[A-Za-z0-9._-]`, até 80; padrão `visitante`), responde pelo motor com o histórico e grava entrada `recebida` + saída `entregue`. O canal `widget` nasce conectado e não pode ser desconectado (`409 canal_widget_protegido`).
+  - **Rotas de gestão** — `GET /v1/agentes/{id}/canais` (lista sem credenciais), `POST /v1/agentes/{id}/canais/meta` (devolve `{"url": ...}` do login oficial; exige assinatura ativa e `META_APP_ID`/`META_APP_SECRET`, senão `402 assinatura_inativa`/`503 meta_nao_configurada`), `GET /v1/canais/meta/callback` (retorno do OAuth) e `DELETE /v1/canais/{canalId}`.
+- **A fazer nas próximas fases**: retentativa assíncrona no `cmd/worker` das respostas com status `pendente`/`erro` e atualização de status por eventos de entrega/leitura da Meta.
 
 ### 4.4 Assinatura e faturamento
 
@@ -161,6 +165,8 @@ theworldbusiness/
 │   │   ├── motor/                # orquestração, respondedor LLM e determinístico
 │   │   ├── llm/                  # cliente HTTP do Ollama (LLM local)
 │   │   ├── pdftext/              # extração de texto do manual PDF
+│   │   ├── meta/                 # cliente da Graph API (OAuth, contas, webhook, envio)
+│   │   ├── canais/               # canais do agente: Meta, widget do site, cifra, state
 │   │   ├── assinatura/           # planos, assinaturas, gating
 │   │   └── store/                # persistência PostgreSQL (pgx/v5)
 │   └── migrations/               # migrações SQL versionadas (//go:embed)
@@ -175,13 +181,13 @@ theworldbusiness/
         └── app.yml               # analyze, testes e builds web/APK (Flutter)
 ```
 
-Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor` (determinístico), `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Implementado na demanda 4.1.1-4: `llm`, `pdftext` e, em `motor`, o prompt (`prompt.go`) e o respondedor `LLM` com fallback determinístico. Entram nas demandas seguintes: `internal/meta` e `internal/canais` (4.1.1-5), `internal/pagamento` (4.1.1-6) e os recursos do app Flutter (4.1.1-7 a 12).
+Implementado na demanda 4.1.1-3: `config`, `database`, `httpapi`, `apperr`, `uid`, `auth`, `empresa`, `agente`, `catalogo`, `conversa`, `motor` (determinístico), `assinatura`, `store`, `cmd/migrate`, `migrations/` (com testes unitários e de integração com PostgreSQL). Implementado na demanda 4.1.1-4: `llm`, `pdftext` e, em `motor`, o prompt (`prompt.go`) e o respondedor `LLM` com fallback determinístico. Implementado na demanda 4.1.1-5: `meta` (cliente da Graph API e leitura/assinatura de webhook) e `canais` (OAuth, webhook idempotente, credenciais cifradas, widget e `widget_script.go`), com migração `0003_widget_chaves.sql`. Entram nas demandas seguintes: `internal/pagamento` (4.1.1-6) e os recursos do app Flutter (4.1.1-7 a 12).
 
 ---
 
 ## 6. Modelo de dados (PostgreSQL 16)
 
-Todas as tabelas de domínio carregam `id` (UUID) e `criado_em`/`atualizado_em` (quando aplicável); o isolamento por empresa é feito por `empresa_id` em cada consulta. O schema real está em `backend/migrations/0001_init.sql` (+ `0002_seed_planos.sql`), fiel aos passos do wizard de atendimento.
+Todas as tabelas de domínio carregam `id` (UUID) e `criado_em`/`atualizado_em` (quando aplicável); o isolamento por empresa é feito por `empresa_id` em cada consulta. O schema real está em `backend/migrations/0001_init.sql` (+ `0002_seed_planos.sql` e `0003_widget_chaves.sql`, que preenche a chave pública dos canais `widget` de agentes criados antes da 4.1.1-5), fiel aos passos do wizard de atendimento.
 
 | Tabela | Campos principais | Observações |
 |---|---|---|
@@ -191,9 +197,9 @@ Todas as tabelas de domínio carregam `id` (UUID) e `criado_em`/`atualizado_em` 
 | `agentes` | `empresa_id`, `nome`, `apresentacao`, `nome_responsavel`, `whatsapp_responsavel`, `whatsapp_transferencia`, `manual_pdf`, `manual_pdf_nome`, `status` | Passos 2, 7 e manual do passo 6; `status`: `rascunho`, `publicado`, `suspenso`; PDF até 10 MB (magic `%PDF-`). Ao criar, o agente ganha um canal `widget` `conectado` |
 | `agente_regras` | `agente_id` (único), `realiza_agendamentos`, `modalidades`, `gerencia_agenda`, `dias_funcionamento`, `horarios_por_dia`, `vende_produtos`, `tipos_produto`, `regras_limite` | Passos 3, 4 e 6. `modalidades`: `local_atendimento`, `atendimentos_online`, `vai_ate_cliente`; `dias_funcionamento`: 0 = segunda … 6 = domingo; `horarios_por_dia` JSONB `{dia: {abertura, fechamento, intervalo_inicio, intervalo_fim}}` (HH:MM 24h, intervalo dentro do horário); `tipos_produto`: `produto_fisico`, `produto_virtual`, `imovel`. Níveis dependentes são limpos quando o nível superior está desligado |
 | `catalogo_itens` | `agente_id`, `nome`, `nome_normalizado`, `tipo`, `preco_centavos`, `duracao`, `duracao_unidade`, `link`, `ativo` | Passo 5: 0–10 itens por agente; `tipo`: `servico`, `produto_fisico`, `produto_virtual`, `imovel`; nome normalizado (minúsculas, sem acentos) único por agente; duração > 0 obrigatória para `servico` e `produto_virtual` (virtual só em `dia`); compatível com as regras do agente |
-| `canais` | `agente_id`, `tipo`, `status`, `identificador_externo`, `credenciais_cifradas` | `tipo`: `whatsapp`, `messenger`, `instagram`, `widget`; `status`: `desconectado`, `conectado`, `erro`; índice único parcial em `(tipo, identificador_externo)` quando preenchido |
+| `canais` | `agente_id`, `tipo`, `status`, `identificador_externo`, `credenciais_cifradas` | `tipo`: `whatsapp`, `messenger`, `instagram`, `widget`; `status`: `desconectado`, `conectado`, `erro`; `identificador_externo` é o id da página/conta IG/`phone_number_id` ou, no `widget`, a chave pública de 64 hex; `credenciais_cifradas` guarda `{token, nome}` em AES-256-GCM; índice único parcial em `(tipo, identificador_externo)` quando preenchido |
 | `conversas` | `agente_id`, `canal_id`, `contato_externo` | Uma conversa por contato e canal (chave única) |
-| `mensagens` | `conversa_id`, `direcao`, `conteudo`, `status_envio` | `direcao`: `entrada`/`saida`; histórico lido em janela de 40 turnos |
+| `mensagens` | `conversa_id`, `direcao`, `conteudo`, `status_envio` | `direcao`: `entrada`/`saida`; `status_envio`: `recebida`, `pendente`, `enviada`, `entregue`, `erro`; histórico lido em janela de 40 turnos |
 | `planos` | `codigo` (`mensal`/`anual`), `preco_centavos`, `periodicidade_meses` | Seed: `mensal` 19990/1 (R$ 199,90/mês) e `anual` 179880/12 (R$ 149,90/mês, pago pelo ano inteiro) |
 | `assinaturas` | `agente_id`, `plano`, `status`, `inicio_em`, `fim_em`, `gateway_id` | `status`: `pendente`, `ativa`, `expirada`, `cancelada`; ativa e dentro do prazo libera a publicação |
 | `pagamentos` | `assinatura_id`, `gateway`, `gateway_id`, `tipo`, `valor_centavos`, `status`, `pago_em`, `payload` | Espelho idempotente do gateway (`gateway`, `gateway_id` únicos) |
@@ -207,14 +213,14 @@ Regras de integridade relevantes: um item de catálogo pertence a um agente; um 
 
 ## 7. Superfície da API (v1)
 
-Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda: **[feito]** já implementado na demanda 4.1.1-3; **[4.1.1-x]** entra na demanda indicada.
+Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda: **[feito]** já implementado (demandas 4.1.1-3 em diante); **[4.1.1-x]** entra na demanda indicada.
 
 **Públicos**
 - `GET /healthz` (vivo) e `GET /readyz` (ping no PostgreSQL) **[feito]**
 - `GET /v1/planos` (planos mensal e anual) **[feito]**
-- `GET /webhooks/meta` (verificação) e `POST /webhooks/meta` (eventos) **[4.1.1-5]**
+- `GET /webhooks/meta` (verificação `hub.mode`/`hub.verify_token`/`hub.challenge`) e `POST /webhooks/meta` (eventos; assinatura `X-Hub-Signature-256` e idempotência) **[feito]**
 - `POST /webhooks/efipay` (notificações de pagamento) **[4.1.1-6]**
-- `GET /widget.js` e `POST /v1/widget/{chave}/mensagens` (widget do site) **[4.1.1-5]**
+- `GET /widget.js` e `POST /v1/widget/{chave}/mensagens` (widget do site: `{"mensagem": "...", "contato": "..."}` → `{"resposta": "...", "conversa_id": "..."}`) **[feito]**
 
 **Autenticação**
 - `POST /v1/auth/registro`, `POST /v1/auth/login`, `POST /v1/auth/refresh`, `POST /v1/auth/logout` **[feito]**
@@ -231,8 +237,8 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 - `GET/POST /v1/agentes/{id}/catalogo` (máx. 10 itens); `PUT/DELETE /v1/catalogo/{itemId}` **[feito]**
 
 **Canais**
-- `GET /v1/agentes/{id}/canais`; `POST /v1/agentes/{id}/canais/meta` (inicia OAuth); `DELETE /v1/canais/{canalId}` **[4.1.1-5]**
-- `GET /v1/canais/meta/callback` (retorno do OAuth) **[4.1.1-5]**
+- `GET /v1/agentes/{id}/canais` (canais do agente, sem credenciais); `POST /v1/agentes/{id}/canais/meta` (inicia o OAuth: devolve `{"url": ...}`; sem assinatura ativa → `402 assinatura_inativa`; sem credenciais Meta → `503 meta_nao_configurada`); `DELETE /v1/canais/{canalId}` (canal `widget` → `409 canal_widget_protegido`; de outro dono/inexistente → `404 canal_nao_encontrado`) **[feito]**
+- `GET /v1/canais/meta/callback?code=...&state=...` (retorno do OAuth: valida o state assinado, troca o code, descobre e inscreve os canais; devolve `{"agente_id": "...", "canais": [...]}`; state inválido → `400 state_invalido`, `error=access_denied` → `400 oauth_negado`, conflito → `409 canal_em_uso`) **[feito]**
 
 **Assinatura**
 - `GET /v1/planos` **[feito]**; `GET /v1/agentes/{id}/assinatura` (mais recente do agente) **[feito]**
@@ -249,7 +255,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 1. Cadastro/login no app → cadastro da empresa (segmento CNAE, estado, municípios).
 2. Wizard de 9 passos: Negócio → Agente (nome, apresentação) → Atendimento (`realiza_agendamentos`, modalidades `local_atendimento`/`atendimentos_online`/`vai_ate_cliente`, `gerencia_agenda` com dias 0–6 e horário por dia com intervalo) → Vendas (`vende_produtos`, tipos `produto_fisico`/`produto_virtual`/`imovel`) → Catálogo (0–10 itens por agente: tipo, preço, duração e unidade, link) → Instruções (`regras_limite` + manual PDF até 10 MB) → Contato (responsável, WhatsApp do responsável e de transferência) → Teste (chat embutido) → Canais/Ativar.
 3. Escolha do plano (mensal/anual) → cobrança Efí Pay (ou compra in-app no app) → webhook confirma → `assinatura.status = ativa` (ativação via Efí Pay entra na 4.1.1-6; na 4.1.1-3 a API já valida a assinatura ativa).
-4. `POST /publicar`: a API revalida os dados obrigatórios e o gating de assinatura; com assinatura ativa o agente passa a `publicado` e responde nos canais conectados e no widget (ao criar, o agente já nasce com o canal `widget` `conectado`; os demais canais entram na 4.1.1-5).
+4. `POST /publicar`: a API revalida os dados obrigatórios e o gating de assinatura; com assinatura ativa o agente passa a `publicado` e responde nos canais conectados e no widget (ao criar, o agente já nasce com o canal `widget` `conectado` e sua chave pública; os canais Meta são conectados pelo OAuth oficial em `POST /v1/agentes/{id}/canais/meta`, implementado na 4.1.1-5).
 
 **B. Mensagem recebida → resposta**
 1. Webhook da Meta (ou chamada do widget) chega à API.
@@ -257,7 +263,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 3. Resolve canal → agente → verifica assinatura ativa (gating).
 4. Carrega histórico recente (até 40 turnos) e monta o contexto: persona, regras, catálogo relevante, instruções e manual.
 5. Motor chama o LLM local via Ollama (ou o fallback determinístico em falha/ausência).
-6. Persiste a mensagem de saída e envia pela Graph API (worker) ou devolve ao widget.
+6. Persiste a mensagem de saída e envia pela Graph API de forma síncrona no processamento do webhook (status `pendente` → `enviada` ou `erro`; a retentativa assíncrona das respostas `erro`/`pendente` entra com o worker) ou devolve ao widget.
 
 **C. Cobrança recorrente e gating**
 - O worker verifica vencimentos, gera a próxima cobrança (Efí Pay) e processa retentativas com idempotência.
@@ -274,6 +280,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | Produção | Servidor próprio (Ubuntu 24.04 LTS, Docker + Compose) compartilhado com o Sistema; imagem do backend publicada no GHCR (`ghcr.io/marcos-p-s-s-a/theworldbusiness-backend`); `migrate` roda até concluir (`service_completed_successfully`) antes de `api` e `worker`; `api` em `127.0.0.1:8081` atrás do Nginx; Cloudflare na frente; `worker` sem porta; `db` PostgreSQL 16 com volume próprio e `pg_dump` diário. |
 
 - **Domínio sugerido**: `api.theworldbusiness.com.br` (a confirmar) — o site institucional permanece em `www.theworldbusiness.com.br`.
+- **Meta**: cadastrar no painel da Meta o webhook `https://<API_PUBLIC_URL>/webhooks/meta` (verify token = `META_WEBHOOK_VERIFY_TOKEN`; campos `messages` e `messaging_postbacks`) e o redirect URI do OAuth `https://<API_PUBLIC_URL>/v1/canais/meta/callback`; preencher `META_APP_ID`, `META_APP_SECRET` e `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`) em `deploy/.env`. Passo a passo em `deploy/README.md`.
 - **Ollama**: já instalado no servidor; o container acessa pelo host via `OLLAMA_URL=http://host.docker.internal:11434` (com `host-gateway` no Compose). Definir `OLLAMA_MODEL` (ex.: `llama3.1:8b`) liga o LLM no motor; vazio = respondedor determinístico. A aquisição/uso da RTX 3060 12 GB no atendimento é a última demanda.
 - **Backups e monitoramento**: `pg_dump` diário com retenção externa; logs JSON no `stdout` coletados pelo Docker; `/healthz` e `/readyz` para monitoramento.
 
@@ -285,8 +292,11 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | credenciais do banco no Compose | deploy |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | LLM local (Ollama): URL e modelo; `OLLAMA_MODEL` vazio = só respondedor determinístico | api, worker |
 | `JWT_SECRET` | assinatura dos JWT (obrigatório em produção; efêmero em desenvolvimento se ausente) | api, worker |
-| `TOKEN_ENCRYPTION_KEY` | cifra das credenciais dos canais (4.1.1-5) | api, worker |
-| `META_APP_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN` | integração Meta | api, worker |
+| `API_PUBLIC_URL` | URL pública da API, sem barra final (padrão `http://localhost:8080`); usada no redirect URI do OAuth Meta: `API_PUBLIC_URL + /v1/canais/meta/callback` | api |
+| `TOKEN_ENCRYPTION_KEY` | cifra das credenciais dos canais (AES-256-GCM; 64 hex, base64 de 32 bytes ou 32 bytes; obrigatória em produção; em desenvolvimento, vazia, usa a chave fixa de desenvolvimento) | api, worker |
+| `META_APP_ID`, `META_APP_SECRET` | app da Meta para OAuth, envio pela Graph API e verificação da assinatura do webhook (vazios → `503 meta_nao_configurada`) | api, worker |
+| `META_WEBHOOK_VERIFY_TOKEN` | verify token da verificação `GET /webhooks/meta` (vazio → `403 verificacao_invalida`) | api |
+| `META_GRAPH_VERSION`, `META_GRAPH_URL`, `META_OAUTH_URL` | opcionais: versão da Graph API (`v21.0`) e URLs (`https://graph.facebook.com`, `https://www.facebook.com`) | api, worker |
 | `EFIPAY_*` | credenciais e webhook do Efí Pay | api, worker |
 | `FRONTEND_URL` | CORS e links do app web | api |
 
@@ -294,7 +304,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 
 ## 10. Segurança e privacidade (LGPD)
 
-- HTTPS obrigatório (Nginx + Cloudflare); cabeçalhos de segurança; CORS restrito às origens do app e do widget.
+- HTTPS obrigatório (Nginx + Cloudflare); cabeçalhos de segurança; CORS restrito a `FRONTEND_URL` nas rotas do app e `Access-Control-Allow-Origin: *` apenas no widget público (`/widget.js` e `/v1/widget/*`, autenticado pela chave do agente).
 - Senhas com argon2id; tokens de acesso curtos; refresh rotativo revogável; rate limit em login e webhooks.
 - Segredos somente em variáveis de ambiente; tokens de canais cifrados em repouso; logs sem conteúdo sensível de conversas.
 - Webhooks validados por assinatura (`X-Hub-Signature-256` na Meta; validação do Efí Pay) e protegidos por idempotência.
@@ -320,7 +330,7 @@ Autenticados com `Authorization: Bearer <access token>`; JSON em UTF-8. Legenda:
 | 2. CI/CD | `backend.yml` (testes com PostgreSQL de serviço, imagem GHCR, deploy SSH/Compose), `app.yml` (analyze, testes, builds web + APK), `backend/Dockerfile`, `deploy/docker-compose.yml` e `deploy/README.md`. |
 | 3. API Go | **Implementado (4.1.1-3)**: `internal/auth` (argon2id, JWT HS256, refresh rotativo), `empresa`, `agente` (regras do wizard, manual PDF), `catalogo` (nome normalizado, limite de 10), `conversa` (janela de 40 turnos), `assinatura` (planos + consulta + gating), `motor` (determinístico), `store` (pgx/v5), migrações embutidas (`0001_init`, `0002_seed_planos`), `cmd/migrate`, rotas `/v1` e testes unitários + integração com PostgreSQL. |
 | 4. Motor com LLM local via Ollama | **Implementado (4.1.1-4)**: `internal/llm` (cliente HTTP do Ollama com timeout/retentativa), `internal/pdftext` (texto do manual PDF), `internal/motor` (prompt com persona/regras/catálogo/manual/histórico, respondedor `LLM`, validação de preços e links e fallback determinístico) e testes (servidor Ollama falso + integração PostgreSQL). |
-| 5. Integrações Meta em Go | `internal/meta` + `internal/canais` (OAuth, webhook, idempotência). |
+| 5. Integrações Meta em Go | **Implementado (4.1.1-5)**: `internal/meta` (cliente da Graph API: OAuth, troca de tokens, descoberta de páginas/Instagram/WhatsApp, inscrição de webhook, envio de mensagens, verificação `X-Hub-Signature-256` e interpretação do payload), `internal/canais` (OAuth com state assinado, credenciais em AES-256-GCM com `TOKEN_ENCRYPTION_KEY`, webhook idempotente por `webhook_eventos`, widget do site `/widget.js` + API pública por chave), migração `0003_widget_chaves`, rotas em `httpapi` e testes unitários + integração PostgreSQL. Retentativa assíncrona no worker fica para a fase do worker. |
 | 6. Assinatura recorrente e gating | Consulta de planos/assinatura e gating de publicação já na 4.1.1-3 (`internal/assinatura`); cobrança recorrente Efí Pay, webhook e ativação em `internal/pagamento` + worker entram na 4.1.1-6. |
 | 7–12. App Flutter, push/deep links, analytics, builds de teste e submissão às lojas | `app/` (Flutter) e `app.yml`. |
 | 13. Base de produção | Scripts de carga inicial (empresas, serviços, divisões, estabelecimentos). |

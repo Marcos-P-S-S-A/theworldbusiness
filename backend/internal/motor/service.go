@@ -9,6 +9,7 @@ import (
 
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/agente"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/catalogo"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/conversa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/pdftext"
 )
 
@@ -56,6 +57,40 @@ func (s *Service) Testar(ctx context.Context, usuarioID, agenteID, mensagem stri
 	if err != nil {
 		return nil, err
 	}
+	contexto := s.montarContexto(ctx, agenteAtual, itens, nomeEmpresa)
+	texto, err := s.respondedor.Responder(ctx, contexto, mensagem)
+	if err != nil {
+		return nil, err
+	}
+	return &Resposta{Resposta: texto}, nil
+}
+
+// ResponderNoAgente responde a uma mensagem recebida em canal externo (Meta ou
+// widget) usando o histórico recente da conversa. Não exige usuário autenticado:
+// quem chama (canais) já validou o canal, a publicação e a assinatura.
+func (s *Service) ResponderNoAgente(ctx context.Context, agenteID string, historico []conversa.Mensagem, mensagem string) (string, error) {
+	if s == nil || s.agentes == nil || s.catalogo == nil || s.respondedor == nil {
+		return "", errors.New("motor: servico nao configurado")
+	}
+	agenteAtual, err := s.agentes.ObterPorID(ctx, agenteID)
+	if err != nil {
+		return "", err
+	}
+	itens, err := s.catalogo.ListarPorAgente(ctx, agenteID)
+	if err != nil {
+		return "", err
+	}
+	nomeEmpresa, err := s.agentes.NomeEmpresaDoAgente(ctx, agenteID)
+	if err != nil {
+		return "", err
+	}
+	contexto := s.montarContexto(ctx, agenteAtual, itens, nomeEmpresa)
+	contexto.Historico = historico
+	return s.respondedor.Responder(ctx, contexto, mensagem)
+}
+
+// montarContexto reúne persona, regras, catálogo e manual do agente para o respondedor.
+func (s *Service) montarContexto(ctx context.Context, agenteAtual *agente.Agente, itens []catalogo.Item, nomeEmpresa string) Contexto {
 	contexto := Contexto{
 		AgenteNome:            agenteAtual.Nome,
 		Apresentacao:          agenteAtual.Apresentacao,
@@ -65,15 +100,11 @@ func (s *Service) Testar(ctx context.Context, usuarioID, agenteID, mensagem stri
 		WhatsAppTransferencia: agenteAtual.WhatsAppTransferencia,
 		NomeResponsavel:       agenteAtual.NomeResponsavel,
 	}
-	if nome, conteudo, err := s.agentes.ManualPDF(ctx, usuarioID, agenteID); err == nil && len(conteudo) > 0 {
+	if nome, conteudo, err := s.agentes.ManualPDFPorAgente(ctx, agenteAtual.ID); err == nil && len(conteudo) > 0 {
 		contexto.ManualNome = nome
 		contexto.ManualTexto = s.textoManual(conteudo)
 	}
-	texto, err := s.respondedor.Responder(ctx, contexto, mensagem)
-	if err != nil {
-		return nil, err
-	}
-	return &Resposta{Resposta: texto}, nil
+	return contexto
 }
 
 // textoManual extrai o texto do PDF com cache em memória por hash do conteúdo.

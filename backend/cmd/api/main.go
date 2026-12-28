@@ -18,11 +18,14 @@ import (
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/agente"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/assinatura"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/auth"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/canais"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/catalogo"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/config"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/conversa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/empresa"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/httpapi"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/llm"
+	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/meta"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/motor"
 	"github.com/Marcos-P-S-S-A/theworldbusiness/backend/internal/store"
 )
@@ -79,6 +82,49 @@ func main() {
 	}
 	motorSvc := motor.Novo(agenteSvc, catalogoSvc, respondedor)
 
+	// Canais: OAuth/webhook Meta e widget do site. TOKEN_ENCRYPTION_KEY cifra as
+	// credenciais dos canais; em produção é obrigatória, em desenvolvimento cai na
+	// chave fixa de desenvolvimento (api e worker precisam decifrar os mesmos dados).
+	chaveCifra := cfg.TokenEncryptionKey
+	if chaveCifra == "" {
+		if cfg.Env == "production" {
+			logger.Error("TOKEN_ENCRYPTION_KEY é obrigatório em produção")
+			os.Exit(1)
+		}
+		chaveCifra = config.ChaveCifraDesenvolvimento
+		logger.Warn("TOKEN_ENCRYPTION_KEY não definido; usando chave de desenvolvimento (não use em produção)")
+	}
+	metaCliente := meta.Novo(meta.Opcoes{
+		AppID:     cfg.MetaAppID,
+		AppSecret: cfg.MetaAppSecret,
+		Versao:    cfg.MetaGraphVersion,
+		GraphURL:  cfg.MetaGraphURL,
+		OAuthURL:  cfg.MetaOAuthURL,
+	})
+	if !metaCliente.Configurado() {
+		logger.Warn("integração Meta não configurada (META_APP_ID/META_APP_SECRET); canais Meta respondem 503 até configurar")
+	} else if cfg.MetaWebhookVerifyToken == "" {
+		logger.Warn("META_WEBHOOK_VERIFY_TOKEN não definido; a verificação do webhook da Meta vai recusar")
+	}
+	conversaSvc := conversa.Novo(st.Conversas())
+	canaisSvc, err := canais.Novo(canais.Dependencias{
+		Repo:               st.Canais(),
+		Eventos:            st.Webhooks(),
+		Agentes:            agenteSvc,
+		Assinaturas:        assinaturaSvc,
+		Conversas:          conversaSvc,
+		Motor:              motorSvc,
+		Meta:               metaCliente,
+		ChaveCifra:         chaveCifra,
+		RedirectURI:        cfg.APIPublicURL + "/v1/canais/meta/callback",
+		WebhookVerifyToken: cfg.MetaWebhookVerifyToken,
+		Logger:             logger,
+	})
+	if err != nil {
+		logger.Error("falha ao criar servico de canais", "err", err)
+		os.Exit(1)
+	}
+
 	handler := httpapi.NewRouter(httpapi.Deps{
 		Logger:      logger,
 		Ready:       st.Ping,
@@ -88,6 +134,7 @@ func main() {
 		Catalogo:    catalogoSvc,
 		Assinatura:  assinaturaSvc,
 		Motor:       motorSvc,
+		Canais:      canaisSvc,
 		FrontendURL: cfg.FrontendURL,
 	})
 

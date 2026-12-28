@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:theworldbusiness/core/armazenamento.dart';
 import 'package:theworldbusiness/core/links_profundos.dart';
 import 'package:theworldbusiness/core/push.dart';
+import 'package:theworldbusiness/core/telemetria.dart';
 
 import 'apoio/app_teste.dart';
 import 'apoio/links_push_fakes.dart';
@@ -28,7 +29,7 @@ void main() {
       usarJanelaAlta(tester);
       final cenario = await prepararClientePublicado();
       final links = FonteLinksFake();
-      await abrirApp(tester, cenario.servidor, cenario.armazenamento, links: links);
+      final telemetria = await abrirApp(tester, cenario.servidor, cenario.armazenamento, links: links);
       expect(find.text('Entrar'), findsOneWidget);
 
       // Esquema próprio: theworldbusiness://cliente/<chave>.
@@ -38,21 +39,25 @@ void main() {
       expect(find.text('Barbearia da Ana'), findsOneWidget);
       expect(find.text('Corte masculino'), findsOneWidget);
       expect(find.text('Entrar'), findsNothing);
+      expect(telemetria.eventosCom(Eventos.deepLinkAberto).map((e) => e.parametros['rota']), ['/cliente/${cenario.chave}']);
 
       // Alias https /convite/<chave> do domínio do app.
       links.abrir(Uri.parse('https://app.theworldbusiness.com.br/convite/${cenario.chave}'));
       await tester.pumpAndSettle();
       expect(find.text('Corte masculino'), findsOneWidget);
+      expect(telemetria.eventosCom(Eventos.deepLinkAberto), hasLength(2));
 
-      // Link de outro domínio não é tratado pelo app.
+      // Link de outro domínio não é tratado pelo app (nem gera evento).
       links.abrir(Uri.parse('https://site-qualquer.com.br/cliente/${cenario.chave}'));
       await tester.pumpAndSettle();
       expect(find.text('Corte masculino'), findsOneWidget);
+      expect(telemetria.eventosCom(Eventos.deepLinkAberto), hasLength(2));
 
       // Link para o painel sem sessão: o painel redireciona para o login.
       links.abrir(Uri.parse('theworldbusiness://painel'));
       await tester.pumpAndSettle();
       expect(find.text('Entrar'), findsOneWidget);
+      expect(telemetria.eventosCom(Eventos.deepLinkAberto).last.parametros['rota'], '/painel');
       await encerrar(tester);
     });
 
@@ -116,8 +121,9 @@ void main() {
       usarJanelaAlta(tester);
       final cenario = await prepararClientePublicado();
       final push = ServicoPushFake();
-      await abrirApp(tester, cenario.servidor, cenario.armazenamento, push: push);
+      final telemetria = await abrirApp(tester, cenario.servidor, cenario.armazenamento, push: push);
       expect(push.iniciado, isTrue);
+      expect(telemetria.iniciado, isTrue);
       expect(find.text('Entrar'), findsOneWidget);
 
       // Token chega antes do login: não pode ser registrado (rota autenticada).
@@ -155,11 +161,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Bia'), findsOneWidget);
       expect(find.text('Corte masculino'), findsOneWidget);
+      final abertas = telemetria.eventosCom(Eventos.notificacaoAberta);
+      expect(abertas, hasLength(1));
+      expect(abertas.single.parametros['rota'], '/cliente/${cenario.chave}');
+      expect(telemetria.telas, contains('cliente'));
 
-      // Notificação sem rota (ou com rota desconhecida) não muda de tela.
+      // Notificação sem rota (ou com rota desconhecida) não muda de tela nem gera evento.
       push.abrirNotificacao(const MensagemPush(titulo: 'Só aviso', corpo: 'Sem rota'));
       await tester.pumpAndSettle();
       expect(find.text('Corte masculino'), findsOneWidget);
+      expect(telemetria.eventosCom(Eventos.notificacaoAberta), hasLength(1));
       await encerrar(tester);
     });
 

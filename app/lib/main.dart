@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'core/armazenamento.dart';
 import 'core/links_profundos.dart';
 import 'core/push.dart';
+import 'core/telemetria.dart';
 import 'core/url_strategy_stub.dart' if (dart.library.js_interop) 'core/url_strategy_web.dart';
 import 'estado/providers.dart';
 import 'rotas.dart';
@@ -18,8 +19,14 @@ final chaveMensageiro = GlobalKey<ScaffoldMessengerState>();
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   configurarUrlWeb();
+  // Telemetria (Firebase Analytics/GA4 e Crashlytics): sem as chaves FIREBASE_* fica desligada.
+  await telemetriaGlobal.iniciar();
+  configurarCapturaDeErros(telemetriaGlobal);
   final armazenamento = await ArmazenamentoPreferencias.abrir();
-  runApp(TheWorldBusinessApp(armazenamento: armazenamento));
+  runZonedGuarded(
+    () => runApp(TheWorldBusinessApp(armazenamento: armazenamento)),
+    (erro, pilha) => telemetriaGlobal.registrarErro(erro, pilha, contexto: 'zona', fatal: true),
+  );
 }
 
 /// Aplicativo TheWorldBusiness (empresário: cadastro/login, wizard e painel;
@@ -96,16 +103,25 @@ class _AplicativoState extends ConsumerState<_Aplicativo> {
     } catch (_) {
       // Push é opcional: o app continua funcionando sem notificações.
     }
+    try {
+      await ref.read(telemetriaProvider).iniciar();
+    } catch (_) {
+      // Telemetria é opcional: nunca derruba o app.
+    }
   }
 
   void _abrirLink(Uri uri) {
     final rota = rotaDeLink(uri);
-    if (rota != null) _navegar(rota);
+    if (rota == null) return;
+    ref.read(telemetriaProvider).registrarEvento(Eventos.deepLinkAberto, {'rota': rota});
+    _navegar(rota);
   }
 
   void _abrirMensagemPush(MensagemPush mensagem) {
     final rota = rotaParaNavegacao(mensagem.rota);
-    if (rota != null) _navegar(rota);
+    if (rota == null) return;
+    ref.read(telemetriaProvider).registrarEvento(Eventos.notificacaoAberta, {'rota': rota});
+    _navegar(rota);
   }
 
   void _navegar(String rota) {

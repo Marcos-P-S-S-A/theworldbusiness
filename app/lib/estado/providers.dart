@@ -7,6 +7,7 @@ import '../core/armazenamento.dart';
 import '../core/links_profundos.dart';
 import '../core/modelos.dart';
 import '../core/push.dart';
+import '../core/telemetria.dart';
 
 /// Armazenamento de tokens (sobrescrito em `main` e nos testes).
 final armazenamentoProvider = Provider<Armazenamento>((ref) {
@@ -47,6 +48,10 @@ final servicoPushProvider = Provider<ServicoPush>((ref) {
   return servico;
 });
 
+/// Telemetria: eventos/telas (Firebase Analytics/GA4) e erros (Crashlytics).
+/// Nos testes é sobrescrita por um fake que registra os eventos em memória.
+final telemetriaProvider = Provider<Telemetria>((ref) => telemetriaGlobal);
+
 /// Estado da sessão do usuário.
 class EstadoSessao {
   const EstadoSessao({this.inicializando = true, this.usuario});
@@ -82,24 +87,34 @@ class SessaoController extends Notifier<EstadoSessao> {
     }
     if (_descartado) return;
     state = EstadoSessao(inicializando: false, usuario: usuario);
+    if (usuario != null) await ref.read(telemetriaProvider).definirUsuario(usuario.id);
   }
 
   Future<void> entrar(String email, String senha) async {
     final usuario = await ref.read(apiProvider).entrar(email, senha);
     if (_descartado) return;
     state = EstadoSessao(inicializando: false, usuario: usuario);
+    final telemetria = ref.read(telemetriaProvider);
+    await telemetria.definirUsuario(usuario.id);
+    await telemetria.registrarEvento(Eventos.login, {'metodo': 'email'});
   }
 
   Future<void> registrar(String nome, String email, String senha) async {
     final usuario = await ref.read(apiProvider).registrar(nome, email, senha);
     if (_descartado) return;
     state = EstadoSessao(inicializando: false, usuario: usuario);
+    final telemetria = ref.read(telemetriaProvider);
+    await telemetria.definirUsuario(usuario.id);
+    await telemetria.registrarEvento(Eventos.cadastro, {'metodo': 'email'});
   }
 
   Future<void> sair() async {
     await ref.read(apiProvider).sair();
     if (_descartado) return;
     state = const EstadoSessao(inicializando: false);
+    final telemetria = ref.read(telemetriaProvider);
+    await telemetria.registrarEvento(Eventos.logout);
+    await telemetria.definirUsuario(null);
   }
 }
 

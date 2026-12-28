@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/erros.dart';
 import '../../core/modelos.dart';
 import '../../core/rotulos.dart';
+import '../../core/telemetria.dart';
 import '../../estado/providers.dart';
 import '../../tema.dart';
 import '../comuns.dart';
@@ -48,6 +49,7 @@ class _PainelTelaState extends ConsumerState<PainelTela> {
             EntradaAgente(nome: 'Novo agente', regras: Regras.inicial()),
           );
       ref.invalidate(agentesProvider);
+      ref.read(telemetriaProvider).registrarEvento(Eventos.criarAgente);
       if (!mounted) return;
       await _abrirWizard(agente);
     } on ApiException catch (erro) {
@@ -69,6 +71,10 @@ class _PainelTelaState extends ConsumerState<PainelTela> {
       }
       ref.invalidate(agentesProvider);
       ref.invalidate(agenteProvider(agente.id));
+      ref.read(telemetriaProvider).registrarEvento(
+        publicar ? Eventos.publicarAgente : Eventos.despublicarAgente,
+        {'origem': 'painel'},
+      );
       if (mounted) mostrarMensagem(context, publicar ? 'Agente publicado.' : 'Agente despublicado.');
     } on ApiException catch (erro) {
       if (mounted) mostrarMensagem(context, erro.mensagemAmigavel, erro: true);
@@ -92,6 +98,7 @@ class _PainelTelaState extends ConsumerState<PainelTela> {
     try {
       await ref.read(apiProvider).excluirAgente(agente.id);
       ref.invalidate(agentesProvider);
+      ref.read(telemetriaProvider).registrarEvento(Eventos.excluirAgente);
       if (mounted) mostrarMensagem(context, 'Agente excluído.');
     } on ApiException catch (erro) {
       if (mounted) mostrarMensagem(context, erro.mensagemAmigavel, erro: true);

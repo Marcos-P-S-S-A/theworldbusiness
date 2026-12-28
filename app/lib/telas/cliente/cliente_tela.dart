@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/erros.dart';
 import '../../core/modelos.dart';
 import '../../core/rotulos.dart';
+import '../../core/telemetria.dart';
 import '../../estado/providers.dart';
 import '../../tema.dart';
 import '../comuns.dart';
@@ -24,22 +25,35 @@ String mensagemErroCliente(Object erro) {
 }
 
 /// Experiência do cliente: catálogo, conversa com o agente e agendamento.
-class ClienteTela extends ConsumerWidget {
+class ClienteTela extends ConsumerStatefulWidget {
   const ClienteTela({super.key, required this.chave});
 
   final String chave;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final vitrine = ref.watch(vitrineProvider(chave));
+  ConsumerState<ClienteTela> createState() => _ClienteTelaState();
+}
+
+class _ClienteTelaState extends ConsumerState<ClienteTela> {
+  bool _aberturaRegistrada = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final vitrine = ref.watch(vitrineProvider(widget.chave));
     return vitrine.when(
       loading: () => const TelaCarregando(mensagem: 'Carregando atendimento...'),
       error: (erro, _) => TelaErro(
         titulo: 'Atendimento',
         mensagem: mensagemErroCliente(erro),
-        onTentarNovamente: () => ref.invalidate(vitrineProvider(chave)),
+        onTentarNovamente: () => ref.invalidate(vitrineProvider(widget.chave)),
       ),
-      data: (dados) => _ClienteConteudo(chave: chave, vitrine: dados),
+      data: (dados) {
+        if (!_aberturaRegistrada) {
+          _aberturaRegistrada = true;
+          ref.read(telemetriaProvider).registrarEvento(Eventos.abrirCliente, {'origem': 'direto'});
+        }
+        return _ClienteConteudo(chave: widget.chave, vitrine: dados);
+      },
     );
   }
 }
@@ -241,6 +255,7 @@ class _AbaConversaState extends ConsumerState<_AbaConversa> with AutomaticKeepAl
       setState(() {
         _mensagens.add(_MensagemCliente('agente', resposta.trim().isEmpty ? '(sem resposta)' : resposta.trim()));
       });
+      ref.read(telemetriaProvider).registrarEvento(Eventos.mensagemCliente);
     } on ApiException catch (erro) {
       if (mounted) setState(() => _erro = mensagemErroCliente(erro));
     } catch (_) {
@@ -449,6 +464,7 @@ class _AbaAgendamentoState extends ConsumerState<_AbaAgendamento> with Automatic
             clienteContato: contato,
           );
       ref.invalidate(disponibilidadeProvider(consulta));
+      ref.read(telemetriaProvider).registrarEvento(Eventos.agendarHorario, {'duracao_min': item.duracaoMinutos ?? 0});
       if (!mounted) return;
       setState(() {
         _sucesso = agendamento;

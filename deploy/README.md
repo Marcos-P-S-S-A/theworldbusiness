@@ -85,7 +85,7 @@ O backend registra os aparelhos/navegadores do usuário logado (`POST /v1/dispos
      --dart-define=FIREBASE_VAPID_KEY=<chave Web Push do Firebase> \
      --dart-define=API_BASE_URL=https://api.theworldbusiness.com.br
    ```
-   no Android/iOS os mesmos `FIREBASE_*` (sem `FIREBASE_VAPID_KEY`, que é só do web) habilitam o registro do aparelho. Sem as chaves o app funciona normalmente, apenas sem push. No iOS, habilite a capability **Push Notifications** e envie a chave APNs no Firebase; no Android 13+ o app pede a permissão de notificações.
+   no Android/iOS os mesmos `FIREBASE_*` (sem `FIREBASE_VAPID_KEY`, que é só do web) habilitam o registro do aparelho. Sem as chaves o app funciona normalmente, apenas sem push. As mesmas chaves também ligam o **Analytics/GA4 e o Crashlytics** (4.1.1-10; `FIREBASE_MEASUREMENT_ID` é opcional); para relatórios de crash com símbolos no Android é preciso aplicar o plugin Gradle do Crashlytics com o `google-services.json` na publicação (4.1.1-13). No iOS, habilite a capability **Push Notifications** e envie a chave APNs no Firebase; no Android 13+ o app pede a permissão de notificações.
 3. **Deep links**:
    - Esquema próprio: `theworldbusiness://cliente/<chave>`, `theworldbusiness://convite/<chave>`, `theworldbusiness://painel` e `theworldbusiness://agentes/<id>/wizard`. Já funciona no Android (intent filters no `AndroidManifest.xml`) e no iOS (`CFBundleURLTypes` no `Info.plist`).
    - Web: o app usa URLs limpas (`usePathUrlStrategy`), então `https://app.theworldbusiness.com.br/cliente/<chave>` (e `/convite/<chave>`) abre direto o atendimento do cliente. O servidor do app web precisa devolver `index.html` para essas rotas (fallback de SPA no Nginx/Firebase Hosting).

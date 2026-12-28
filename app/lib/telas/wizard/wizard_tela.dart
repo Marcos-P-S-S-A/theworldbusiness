@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/erros.dart';
 import '../../core/modelos.dart';
 import '../../core/rotulos.dart';
+import '../../core/telemetria.dart';
 import '../../estado/providers.dart';
 import '../../tema.dart';
 import '../comuns.dart';
@@ -100,6 +101,7 @@ class _WizardTelaState extends ConsumerState<WizardTela> {
         _regrasLimite.text = resposta.regras.regrasLimite;
       });
       ref.invalidate(agentesProvider);
+      ref.read(telemetriaProvider).registrarEvento(Eventos.salvarAgente, {'etapa': etapasWizard[_etapa]});
       return true;
     } on ApiException catch (erro) {
       if (mounted) {

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/erros.dart';
 import '../../core/modelos.dart';
 import '../../core/rotulos.dart';
+import '../../core/telemetria.dart';
 import '../../estado/providers.dart';
 import '../../tema.dart';
 import '../comuns.dart';
@@ -58,6 +59,10 @@ class _PassoAtivarState extends ConsumerState<PassoAtivar> {
       }
       ref.invalidate(agenteProvider(widget.agenteId));
       ref.invalidate(agentesProvider);
+      ref.read(telemetriaProvider).registrarEvento(
+        publicar ? Eventos.publicarAgente : Eventos.despublicarAgente,
+        {'origem': 'ativar'},
+      );
       if (mounted) {
         mostrarMensagem(context, publicar ? 'Agente publicado! Ele já atende nos canais conectados e no widget.' : 'Agente despublicado.');
       }
@@ -74,6 +79,11 @@ class _PassoAtivarState extends ConsumerState<PassoAtivar> {
       });
       ref.invalidate(assinaturaProvider(widget.agenteId));
       ref.invalidate(agentesProvider);
+      final planoEvento = resultado.pagamento.planoAlvo.isNotEmpty ? resultado.pagamento.planoAlvo : resultado.assinatura.plano;
+      ref.read(telemetriaProvider).registrarEvento(Eventos.iniciarAssinatura, {
+        'plano': planoEvento,
+        'tipo': resultado.pagamento.tipo,
+      });
       if (resultado.pix == null) {
         mostrarMensagem(context, 'Solicitação registrada. Acompanhe o status da assinatura.');
       }
@@ -99,6 +109,7 @@ class _PassoAtivarState extends ConsumerState<PassoAtivar> {
       ref.invalidate(assinaturaProvider(widget.agenteId));
       ref.invalidate(agenteProvider(widget.agenteId));
       ref.invalidate(agentesProvider);
+      ref.read(telemetriaProvider).registrarEvento(Eventos.cancelarAssinatura, {'plano': assinatura.plano});
       if (mounted) mostrarMensagem(context, 'Assinatura cancelada.');
     });
   }
@@ -125,6 +136,7 @@ class _PassoAtivarState extends ConsumerState<PassoAtivar> {
   Future<void> _conectarMeta() {
     return _executar('meta', () async {
       final url = await ref.read(apiProvider).iniciarMeta(widget.agenteId);
+      ref.read(telemetriaProvider).registrarEvento(Eventos.conectarMeta);
       if (mounted) setState(() => _urlMeta = url);
     });
   }

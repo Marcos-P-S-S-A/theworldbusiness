@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/links_profundos.dart';
+import '../../core/telemetria.dart';
 import '../../estado/providers.dart';
 import '../../tema.dart';
 import '../comuns.dart';
@@ -62,6 +63,7 @@ class _ClienteEntradaTelaState extends ConsumerState<ClienteEntradaTela> {
     }
     if (!mounted) return;
     setState(() => _abrindo = false);
+    ref.read(telemetriaProvider).registrarEvento(Eventos.abrirCliente, {'origem': 'convite'});
     await context.push('/cliente/$chave');
   }
 

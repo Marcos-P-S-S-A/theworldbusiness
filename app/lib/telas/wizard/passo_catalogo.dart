@@ -5,6 +5,7 @@ import '../../core/erros.dart';
 import '../../core/modelos.dart';
 import '../../core/rotulos.dart';
 import '../../estado/providers.dart';
+import '../../core/telemetria.dart';
 import '../../tema.dart';
 import '../comuns.dart';
 
@@ -324,6 +325,7 @@ class _DialogoItemState extends ConsumerState<DialogoItem> {
       } else {
         await api.atualizarItem(widget.item!.id, entrada);
       }
+      ref.read(telemetriaProvider).registrarEvento(Eventos.salvarItemCatalogo, {'acao': widget.item == null ? 'criar' : 'editar'});
       if (mounted) Navigator.of(context).pop(true);
     } on ApiException catch (erro) {
       if (mounted) {

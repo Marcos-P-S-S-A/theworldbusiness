@@ -1,8 +1,9 @@
 import 'dart:async';
 
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+
+import 'firebase.dart';
 
 /// Notificação push recebida (título, corpo e rota interna opcional).
 class MensagemPush {
@@ -70,33 +71,13 @@ class ServicoPushFirebase implements ServicoPush {
   @override
   Stream<MensagemPush> get abertas => _abertas.stream;
 
-  static String _define(String nome) => String.fromEnvironment(nome).trim();
-
-  static bool get _temOpcoesFirebase =>
-      _define('FIREBASE_API_KEY').isNotEmpty &&
-      _define('FIREBASE_APP_ID').isNotEmpty &&
-      _define('FIREBASE_MESSAGING_SENDER_ID').isNotEmpty &&
-      _define('FIREBASE_PROJECT_ID').isNotEmpty;
-
   @override
   Future<void> iniciar() async {
     if (_iniciado || _parado) return;
     _iniciado = true;
     try {
-      if (!_temOpcoesFirebase) {
-        debugPrint('Push desligado: configure FIREBASE_* via --dart-define para ativar o Firebase Cloud Messaging.');
-        return;
-      }
-      if (Firebase.apps.isEmpty) {
-        await Firebase.initializeApp(
-          options: FirebaseOptions(
-            apiKey: _define('FIREBASE_API_KEY'),
-            appId: _define('FIREBASE_APP_ID'),
-            messagingSenderId: _define('FIREBASE_MESSAGING_SENDER_ID'),
-            projectId: _define('FIREBASE_PROJECT_ID'),
-          ),
-        );
-      }
+      final pronto = await inicializarFirebase();
+      if (!pronto) return;
       final mensageria = FirebaseMessaging.instance;
       await mensageria.requestPermission(alert: true, badge: true, sound: true);
       await mensageria.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
@@ -109,7 +90,7 @@ class ServicoPushFirebase implements ServicoPush {
 
       // Registro por Firebase Installation ID (API atual do firebase_messaging):
       // onRegistered emite o identificador que o backend usa para enviar push.
-      final vapid = _define('FIREBASE_VAPID_KEY');
+      final vapid = vapidKeyWeb();
       if (kIsWeb && vapid.isEmpty) {
         debugPrint('Push web desligado: defina FIREBASE_VAPID_KEY via --dart-define.');
         return;

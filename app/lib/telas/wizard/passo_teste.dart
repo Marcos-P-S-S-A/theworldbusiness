@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/erros.dart';
+import '../../core/telemetria.dart';
 import '../../estado/providers.dart';
 import '../../tema.dart';
 import '../comuns.dart';
@@ -94,6 +95,7 @@ class _PassoTesteState extends ConsumerState<PassoTeste> {
       setState(() {
         _mensagens.add(_MensagemTeste('agente', resposta.trim().isEmpty ? '(resposta vazia)' : resposta.trim()));
       });
+      ref.read(telemetriaProvider).registrarEvento(Eventos.mensagemTeste);
     } on ApiException catch (erro) {
       if (mounted) setState(() => _erro = erro.mensagemAmigavel);
     } catch (_) {

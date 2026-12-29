@@ -99,7 +99,9 @@ func (s *servidor) comCORS(next http.Handler) http.Handler {
 		publicoWidget := r.URL.Path == "/widget.js" || strings.HasPrefix(r.URL.Path, "/v1/widget/")
 		if publicoWidget {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Request-ID")
+			// Authorization entra na lista porque o app web envia o Bearer da sessão
+			// também nas chamadas públicas do widget (área do cliente).
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
 		} else {
 			if origem != "" && origemApp != "" && origem == origemApp {
 				w.Header().Set("Access-Control-Allow-Origin", origem)

@@ -137,6 +137,26 @@ func TestPreflightCORS(t *testing.T) {
 	if rec.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("origem não configurada não pode receber Allow-Origin")
 	}
+
+	// Widget público (área do cliente): o app web manda o Bearer da sessão mesmo
+	// sem precisar, então o preflight precisa liberar Authorization.
+	for _, caminho := range []string{"/v1/widget/abc/horarios", "/v1/widget/abc/mensagens", "/v1/widget/abc/agendamentos"} {
+		preflight := httptest.NewRequest(http.MethodOptions, caminho, nil)
+		preflight.Header.Set("Origin", "https://app.theworldbusiness.com.br")
+		preflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		preflight.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, preflight)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("preflight widget %s: status = %d", caminho, rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+			t.Fatalf("preflight widget %s: allow-origin = %q", caminho, got)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Authorization") {
+			t.Fatalf("preflight widget %s: allow-headers = %q (falta Authorization)", caminho, got)
+		}
+	}
 }
 
 func TestJSONInvalido(t *testing.T) {
